@@ -1,0 +1,12 @@
+node_modules/
+dist/
+.next/
+next-env.d.ts
+coverage/
+*.log
+.env
+.env.local
+apps/backend/keys/
+*.tsbuildinfo
+deploy/.env.prod
+.env.prod

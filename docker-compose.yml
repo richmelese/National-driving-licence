@@ -1,0 +1,16 @@
+name: dms-platform
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: dms
+      POSTGRES_PASSWORD: dms
+      POSTGRES_DB: dms
+    ports:
+      - "5432:5432"
+    volumes:
+      - dms_pg:/var/lib/postgresql/data
+
+volumes:
+  dms_pg:

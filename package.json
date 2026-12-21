@@ -1,0 +1,19 @@
+{
+  "name": "dms-platform",
+  "private": true,
+  "description": "Integrated National Driver Licensing and Vehicle Window Tint Permit Information Management System (Ministry of Logistics)",
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "build:shared": "npm run build -w @dms/shared",
+    "build": "npm run build:shared && npm run build -w @dms/backend && npm run build -w @dms/frontend",
+    "dev:backend": "npm run build:shared && npm run start:dev -w @dms/backend",
+    "dev:frontend": "npm run build:shared && npm run dev -w @dms/frontend",
+    "db:up": "docker compose up -d postgres",
+    "db:migrate": "npm run prisma:migrate -w @dms/backend",
+    "db:seed": "npm run prisma:seed -w @dms/backend",
+    "test": "npm run build:shared && npm test -w @dms/backend"
+  }
+}
