@@ -3,6 +3,7 @@
 import { ORG_ASSIGNABLE_ROLES, ROLE_LABELS, roleConflicts, type Role } from '@dms/shared';
 import { useState } from 'react';
 import { Badge, ErrorBox, Feedback, Field, formData, useAction, useApi } from '@/components/ui';
+import { usePagination } from '@/components/Pagination';
 import { api, fmtDate } from '@/lib/api';
 import { useAuth } from '@/lib/auth';
 import { useI18n } from '@/lib/i18n';
@@ -14,6 +15,7 @@ export default function OrgAdminPage() {
   const { t } = useI18n();
   const { user } = useAuth();
   const users = useApi<any[]>('/org-admin/users');
+  const staff = usePagination(users.data, { label: 'staff' });
   const act = useAction();
   const allowed = (ORG_ASSIGNABLE_ROLES[user?.organization?.type ?? ''] ?? []) as Role[];
   const [role, setRole] = useState<string>('');
@@ -98,7 +100,7 @@ export default function OrgAdminPage() {
           <table>
             <thead><tr><th>Name</th><th>{t('email')}</th><th>Roles</th><th>Last login</th><th>Status</th><th /></tr></thead>
             <tbody>
-              {users.data.map((u) => {
+              {staff.rows.map((u) => {
                 const locked = u.lockedUntil && new Date(u.lockedUntil) > new Date();
                 const manageable = [u.role, ...(u.extraRoles ?? [])].every((r: Role) => allowed.includes(r));
                 return (
@@ -133,6 +135,7 @@ export default function OrgAdminPage() {
             </tbody>
           </table>
         )}
+        {staff.pager}
       </div>
     </>
   );

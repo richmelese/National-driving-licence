@@ -152,6 +152,11 @@ export interface CredentialPayload {
   exp: number;
   /** key id used to sign */
   kid: string;
+  /** DL only (optional, newer cards): holder name, Amharic name and category expiries for offline checks. */
+  n?: string;
+  na?: string;
+  /** DL only: active categories with expiry date (YYYY-MM-DD). */
+  c?: { cat: string; exp: string }[];
 }
 
 /**

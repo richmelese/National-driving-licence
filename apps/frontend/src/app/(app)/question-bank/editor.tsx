@@ -51,6 +51,13 @@ function ImagePicker({ value, onChange, label }: { value: string; onChange: (v: 
   );
 }
 
+/** Standard closing choices (text from the sister project's question form). */
+const QUICK_FILL: Record<'none' | 'all', Record<string, string>> = {
+  none: { en: 'None of the above', am: 'ከላይ ከተጠቀሱት አንዱም አይደለም', om: 'Kan armaan olii tokkollee miti', ti: 'ካብዞም ዝተጠቕሱ ሓደኳ ኣይኮነን' },
+  all: { en: 'All of the above', am: 'ከላይ የተጠቀሱት በሙሉ', om: 'Kan armaan olii hunda', ti: 'ኩሎም ዝተጠቕሱ' },
+};
+const quickKind = (text: string | undefined) => (Object.keys(QUICK_FILL) as ('none' | 'all')[]).find((k) => QUICK_FILL[k].en.toLowerCase() === (text ?? '').trim().toLowerCase());
+
 export function OptionsEditor({
   options,
   setOptions,
@@ -59,6 +66,8 @@ export function OptionsEditor({
   fixedCount,
   images,
   setImages,
+  lang = 'en',
+  master,
 }: {
   options: string[];
   setOptions: (o: string[]) => void;
@@ -67,7 +76,23 @@ export function OptionsEditor({
   fixedCount?: boolean;
   images?: string[];
   setImages?: (o: string[]) => void;
+  /** Language being edited (translation editors) — quick-fill uses its standard wording. */
+  lang?: string;
+  /** English options (translation editors): standard choices there can be filled in one click. */
+  master?: string[];
 }) {
+  /** Master editor: put the phrase in the first empty text option, or add an option. */
+  const quickFill = (kind: 'none' | 'all') => {
+    const phrase = QUICK_FILL[kind].en;
+    if (options.some((o) => o.trim().toLowerCase() === phrase.toLowerCase())) return;
+    const i = options.findIndex((o, j) => !o.trim() && !images?.[j]);
+    if (i >= 0) setOptions(options.map((v, j) => (j === i ? phrase : v)));
+    else if (options.length < 6) {
+      setOptions([...options, phrase]);
+      if (setImages && images) setImages([...images, '']);
+    }
+  };
+  const standard = master?.map((m, i) => ({ i, kind: quickKind(m) })).filter((x) => x.kind && QUICK_FILL[x.kind][lang] && !options[x.i]?.trim()) ?? [];
   return (
     <div style={{ display: 'grid', gap: 8 }}>
       {options.map((o, i) => (
@@ -119,6 +144,30 @@ export function OptionsEditor({
           }}
         >
           + Add option
+        </button>
+      )}
+      {!fixedCount && (
+        <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
+          <span className="muted" style={{ fontSize: 12 }}>Quick fill:</span>
+          <button type="button" className="chip add" onClick={() => quickFill('none')}>
+            {QUICK_FILL.none.en}
+          </button>
+          <button type="button" className="chip add" onClick={() => quickFill('all')}>
+            {QUICK_FILL.all.en}
+          </button>
+        </div>
+      )}
+      {fixedCount && standard.length > 0 && (
+        <button
+          type="button"
+          className="chip add"
+          style={{ justifySelf: 'start' }}
+          onClick={() => setOptions(options.map((v, j) => {
+            const s = standard.find((x) => x.i === j);
+            return s?.kind ? QUICK_FILL[s.kind][lang] ?? v : v;
+          }))}
+        >
+          Fill standard choices ({standard.map((x) => QUICK_FILL[x.kind!][lang]).join(' · ')})
         </button>
       )}
     </div>
@@ -262,7 +311,7 @@ export function TranslationEditor({ q, lang, onSaved }: { q: Question; lang: str
         <>
           <textarea value={text} onChange={(e) => setText(e.target.value)} rows={2} placeholder="Question text" />
           <div style={{ marginTop: 8 }}>
-            <OptionsEditor options={options} setOptions={setOptions} correct={q.correctIndex} fixedCount images={q.optionImages} />
+            <OptionsEditor options={options} setOptions={setOptions} correct={q.correctIndex} fixedCount images={q.optionImages} lang={lang} master={q.options} />
           </div>
           {q.explanation && <textarea value={explanation} onChange={(e) => setExplanation(e.target.value)} rows={2} placeholder="Explanation (required: the English has one)" style={{ marginTop: 8 }} />}
           <button

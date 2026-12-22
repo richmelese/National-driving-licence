@@ -1,4 +1,4 @@
-import { BadRequestException } from '@nestjs/common';
+import { AppException } from '../common/errors';
 import { Prisma, QuestionStatus } from '@prisma/client';
 import { LANGUAGES, WRITTEN_TEST_PASS_MARK } from '@dms/shared';
 import { randomInt } from 'crypto';
@@ -132,12 +132,12 @@ export async function drawQuestions(prisma: PrismaService, category: string, lan
       if (pool.length < t.count) short.push(`${t.topic}: ${pool.length}/${t.count}`);
       else picked.push(...shuffle(pool).slice(0, t.count));
     }
-    if (short.length) throw new BadRequestException(`The approved question pool cannot satisfy the ${category} blueprint in ${lang} (${short.join('; ')})`);
+    if (short.length) throw AppException.badRequest('EXAM_NO_QUESTIONS_AVAILABLE', `The approved question pool cannot satisfy the ${category} blueprint in ${lang} (${short.join('; ')})`, { category, language });
     return shuffle(picked);
   }
   const pool = await available();
   if (pool.length < MIN_QUESTIONS_PER_TEST) {
-    throw new BadRequestException(`The question bank has only ${pool.length} approved questions for ${category} in ${lang}; at least ${MIN_QUESTIONS_PER_TEST} are needed`);
+    throw AppException.badRequest('EXAM_NO_QUESTIONS_AVAILABLE', `The question bank has only ${pool.length} approved questions for ${category} in ${lang}; at least ${MIN_QUESTIONS_PER_TEST} are needed`, { category, language, available: pool.length, required: MIN_QUESTIONS_PER_TEST });
   }
   return shuffle(pool).slice(0, QUESTIONS_PER_TEST);
 }

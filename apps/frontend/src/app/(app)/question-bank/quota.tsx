@@ -3,6 +3,7 @@
 import { LICENCE_CATEGORIES } from '@dms/shared';
 import { useEffect, useMemo, useState } from 'react';
 import { Icon } from '@/components/Icons';
+import { usePagination } from '@/components/Pagination';
 import { ErrorBox, Feedback, Field, useAction, useApi } from '@/components/ui';
 import { api } from '@/lib/api';
 import { apportion, equalShares, Topic, TOPIC_COLORS, topicName } from './shared';
@@ -22,6 +23,7 @@ interface Blueprint {
 export function BlueprintsTab({ canEdit, topics }: { canEdit: boolean; topics: Topic[] | null }) {
   const { data, error, reload } = useApi<Blueprint[]>('/test-blueprints');
   const [category, setCategory] = useState<string | null>(null);
+  const { rows, pager } = usePagination(data, { label: 'blueprints' });
   return (
     <>
       <div className="card">
@@ -56,7 +58,7 @@ export function BlueprintsTab({ canEdit, topics }: { canEdit: boolean; topics: T
               </tr>
             </thead>
             <tbody>
-              {data.map((b) => (
+              {rows.map((b) => (
                 <tr key={b.category}>
                   <td className="mono">{b.category}</td>
                   <td>
@@ -79,6 +81,7 @@ export function BlueprintsTab({ canEdit, topics }: { canEdit: boolean; topics: T
             </tbody>
           </table>
         )}
+        {pager}
       </div>
       {category && <QuotaEditor key={category} category={category} canEdit={canEdit} topics={topics ?? []} onSaved={reload} onClose={() => setCategory(null)} />}
     </>

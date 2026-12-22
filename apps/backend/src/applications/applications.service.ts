@@ -4,6 +4,7 @@ import { ApplicationStatus, ApplicationType, GrantStatus, LicenceApplication, Li
 import { LicenceCategory } from '@dms/shared';
 import { createHmac, timingSafeEqual } from 'crypto';
 import { AuthUser, userHas } from '../common/auth';
+import { AppException } from '../common/errors';
 import { NotificationsService } from '../common/notifications.service';
 import { NumberingService } from '../common/numbering.service';
 import { SigningService } from '../credentials/signing.service';
@@ -11,6 +12,7 @@ import { ForeignService } from '../foreign/foreign.module';
 import { PaymentsService } from '../integrations/integrations.module';
 import { LegacyService } from '../legacy/legacy.module';
 import { assertRegion, isRegional, scopedRegion } from '../licences/licence-access';
+import { reprintNote } from '../licences/card/reprint-note';
 import { LicencesService } from '../licences/licences.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { HandoverDto, ListApplicationsQuery, OpenApplicationDto, PaymentCallbackDto } from './applications.dto';
@@ -372,37 +374,41 @@ export class ApplicationsService {
 
   // ─────────── Printing and handover (L3) ───────────
 
-  async print(id: string, cardSerial: string, actor: AuthUser) {
-    const app = await this.load(id, actor);
-    if (app.status !== ApplicationStatus.APPROVED) throw new BadRequestException(`Only approved applications are printed (status ${app.status})`);
-    if (app.approvedById === actor.id) throw new ForbiddenException('Separation of duties: the approver does not print the card');
-    const licence = await this.prisma.licence.findUniqueOrThrow({ where: { id: app.licenceId! }, include: { driver: { select: { phone: true } } } });
-    if (licence.status !== LicenceStatus.ACTIVE) throw new BadRequestException(`The licence is ${licence.status}; the card cannot be printed`);
-    const serial = cardSerial.toUpperCase();
-    const used = await this.prisma.licenceApplication.findFirst({ where: { cardSerial: serial } });
-    if (used) throw new ConflictException(`Card serial ${serial} was already used for ${used.applicationNumber}`);
-    const r = await this.prisma.licenceApplication.updateMany({
-      where: { id, status: ApplicationStatus.APPROVED },
-      data: { status: ApplicationStatus.PRINTED, printedById: actor.id, printedAt: new Date(), cardSerial: serial, cardVersion: licence.cardVersion },
-    });
-    if (!r.count) throw new ConflictException('The application changed in the meantime');
-    await this.notifications.sms(licence.driver.phone, `Your licence card (${licence.licenceNumber}, application ${app.applicationNumber}) is ready for collection. Bring your Fayda ID.`, { entity: 'LicenceApplication', entityId: id });
-    return this.get(id, actor);
-  }
+  // Printing, preview, readiness, reprint override and the print queue: CardPrintService.
 
   async handover(id: string, dto: HandoverDto, actor: AuthUser) {
     const app = await this.load(id, actor);
     if (app.status !== ApplicationStatus.PRINTED) throw new BadRequestException(`Only printed cards are handed over (status ${app.status})`);
-    if (!dto.identityConfirmed) throw new BadRequestException("Confirm the collector's identity before handing over the card");
-    const licence = await this.prisma.licence.findUniqueOrThrow({ where: { id: app.licenceId! } });
+    if (!dto.identityConfirmed) throw AppException.badRequest('CARD_IDENTITY_NOT_CONFIRMED', "Confirm the collector's identity before handing over the card");
+    const licence = await this.prisma.licence.findUniqueOrThrow({ where: { id: app.licenceId! }, include: { driver: { select: { phone: true } } } });
     if (licence.cardVersion !== app.cardVersion) {
-      throw new BadRequestException(`The printed card (version ${app.cardVersion}) is no longer current (version ${licence.cardVersion}); destroy it and print again`);
+      throw AppException.conflict('CARD_VERSION_STALE', 'The card version changed after printing — ask a supervisor to authorise a reprint (reason VERSION_CHANGED).', {
+        printedVersion: app.cardVersion,
+        currentVersion: licence.cardVersion,
+      });
     }
-    const r = await this.prisma.licenceApplication.updateMany({
-      where: { id, status: ApplicationStatus.PRINTED },
-      data: { status: ApplicationStatus.COLLECTED, collectedAt: new Date(), handedOverById: actor.id, handoverNote: dto.note },
+    const now = new Date();
+    await this.prisma.$transaction(async (tx) => {
+      const r = await tx.licenceApplication.updateMany({
+        where: { id, status: ApplicationStatus.PRINTED },
+        data: { status: ApplicationStatus.COLLECTED, collectedAt: now, handedOverById: actor.id, handoverNote: dto.note },
+      });
+      if (!r.count) throw new ConflictException('The application changed in the meantime');
+      await tx.licenceEvent.create({
+        data: {
+          licenceId: licence.id,
+          type: LicenceEventType.CARD_COLLECTED,
+          actorId: actor.id,
+          reason: `Card ${app.cardSerial} collected (${app.applicationNumber})`,
+          data: { applicationId: app.id, applicationNumber: app.applicationNumber, cardSerial: app.cardSerial, cardVersion: app.cardVersion, collectorIdMethod: dto.collectorIdMethod ?? null },
+        },
+      });
     });
-    if (!r.count) throw new ConflictException('The application changed in the meantime');
+    await this.notifications.sms(
+      licence.driver.phone,
+      `Your licence card ${licence.licenceNumber} was collected on ${now.toISOString().slice(0, 10)}. If you did not collect it, contact the licensing office.`,
+      { entity: 'LicenceApplication', entityId: id },
+    );
     return this.get(id, actor);
   }
 
@@ -418,7 +424,7 @@ export class ApplicationsService {
   // ─────────── Read ───────────
 
   /** Loads an application the user may see (region; applicants only their own). */
-  private async load(id: string, actor: AuthUser) {
+  async load(id: string, actor: AuthUser) {
     const app = await this.prisma.licenceApplication.findFirst({ where: { OR: [{ id }, { applicationNumber: id.toUpperCase() }] } });
     if (!app) throw new NotFoundException('Application not found');
     if (!this.isStaff(actor)) {
@@ -434,8 +440,8 @@ export class ApplicationsService {
     return userHas(u, Role.LICENSING_OFFICER, Role.LICENSING_APPROVER, Role.CARD_PRINTER, Role.LEGACY_OFFICER, Role.REGIONAL_SUPERVISOR, Role.LICENSING_SUPERVISOR, Role.MOL_REVIEWER);
   }
 
-  private async where(q: ListApplicationsQuery, actor: AuthUser): Promise<Prisma.LicenceApplicationWhereInput> {
-    const where: Prisma.LicenceApplicationWhereInput = { status: q.status, type: q.type, driverId: q.driverId, region: scopedRegion(actor, q.region) };
+  async where(q: ListApplicationsQuery, actor: AuthUser): Promise<Prisma.LicenceApplicationWhereInput> {
+    const where: Prisma.LicenceApplicationWhereInput = { status: q.status, type: q.type, driverId: q.driverId, region: scopedRegion(actor, q.region), ...(q.category ? { categories: { has: q.category } } : {}) };
     if (!this.isStaff(actor)) {
       const me = await this.prisma.user.findUnique({ where: { id: actor.id }, select: { driverId: true } });
       where.driverId = me?.driverId ?? '-';
@@ -454,7 +460,9 @@ export class ApplicationsService {
     const rows = await this.prisma.licenceApplication.findMany({ where, orderBy: { createdAt: 'desc' }, skip: q.skip ?? 0, take: Math.min(q.take ?? 100, 200) });
     const drivers = await this.prisma.driver.findMany({ where: { id: { in: [...new Set(rows.map((r) => r.driverId))] } }, select: DRIVER_SELECT });
     const byId = new Map(drivers.map((d) => [d.id, d]));
-    return rows.map((r) => ({ ...r, driver: byId.get(r.driverId) ?? null, eligibility: this.elig(r) }));
+    const items = rows.map((r) => ({ ...r, driver: byId.get(r.driverId) ?? null, eligibility: this.elig(r) }));
+    if (q.paged !== '1') return items;
+    return { items, total: await this.prisma.licenceApplication.count({ where }) };
   }
 
   /** Counts per status for the queues. */
@@ -475,7 +483,8 @@ export class ApplicationsService {
       app.legacyLicenceId ? this.prisma.legacyLicence.findUnique({ where: { id: app.legacyLicenceId } }) : null,
       app.foreignLicenceId ? this.prisma.foreignLicence.findUnique({ where: { id: app.foreignLicenceId } }) : null,
     ]);
-    const userIds = [app.openedById, app.approvedById, app.printedById, app.handedOverById].filter((x): x is string => !!x);
+    const reprints = await this.prisma.cardReprint.findMany({ where: { applicationId: app.id }, orderBy: { createdAt: 'asc' } });
+    const userIds = [app.openedById, app.approvedById, app.printedById, app.handedOverById, ...reprints.map((r) => r.authorizedById)].filter((x): x is string => !!x);
     const users = await this.prisma.user.findMany({ where: { id: { in: userIds } }, select: { id: true, fullName: true, role: true } });
     const who = (uid?: string | null) => users.find((u) => u.id === uid) ?? null;
     const elig = this.elig(app);
@@ -488,6 +497,7 @@ export class ApplicationsService {
     if (app.approvedAt) timeline.push({ at: app.approvedAt, step: app.status === ApplicationStatus.REJECTED ? 'REJECTED' : 'APPROVED', by: who(app.approvedById), note: app.rejectedReason ?? undefined });
     if (app.status === ApplicationStatus.CANCELLED) timeline.push({ at: app.updatedAt, step: 'CANCELLED', note: app.rejectedReason ?? undefined });
     if (app.printedAt) timeline.push({ at: app.printedAt, step: 'PRINTED', by: who(app.printedById), note: `Card ${app.cardSerial}, version ${app.cardVersion}` });
+    for (const r of reprints) timeline.push({ at: r.createdAt, step: 'REPRINT_AUTHORIZED', by: who(r.authorizedById), note: reprintNote(r) });
     if (app.collectedAt) timeline.push({ at: app.collectedAt, step: 'COLLECTED', by: who(app.handedOverById), note: app.handoverNote ?? undefined });
     timeline.sort((a, b) => new Date(a.at).getTime() - new Date(b.at).getTime());
 
@@ -503,6 +513,7 @@ export class ApplicationsService {
       printedBy: who(app.printedById),
       handedOverBy: who(app.handedOverById),
       paymentRequired: app.feeAmount > 0 && !app.paidAt,
+      reprints,
       timeline,
     };
   }

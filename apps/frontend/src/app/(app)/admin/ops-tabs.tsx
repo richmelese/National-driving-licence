@@ -3,10 +3,11 @@
 import { ROLE_LABELS, type Role } from '@dms/shared';
 import { Fragment, useMemo, useState } from 'react';
 import { Icon, IconName } from '@/components/Icons';
+import { usePagination } from '@/components/Pagination';
 import { Badge, ErrorBox, useAction, useApi } from '@/components/ui';
 import { api } from '@/lib/api';
 import { useI18n } from '@/lib/i18n';
-import { Kpi, Pager, ResultList, Search, ago, downloadCsv, paginate } from './admin-ui';
+import { Kpi, ResultList, Search, ago, downloadCsv } from './admin-ui';
 
 type Act = ReturnType<typeof useAction>;
 
@@ -29,6 +30,7 @@ export function KeysTab({ act }: { act: Act }) {
   const keys = useApi<any>('/credentials/keys');
   const list: any[] = keys.data?.keys ?? [];
   const active = list.find((k) => k.active);
+  const { rows: keyRows, pager: keyPager } = usePagination(list, { label: 'keys' });
   const copy = (text: string) => void navigator.clipboard?.writeText(text).then(() => alert('Public key copied'));
 
   return (
@@ -56,7 +58,7 @@ export function KeysTab({ act }: { act: Act }) {
         </div>
         <ErrorBox error={keys.error} />
         <div className="key-list">
-          {list.map((k) => (
+          {keyRows.map((k) => (
             <div key={k.kid} className={`key-item${k.active ? ' active' : ''}${k.retired ? ' retired' : ''}`}>
               <div className="key-ico"><Icon name="key" size={20} /></div>
               <div className="key-main">
@@ -81,6 +83,7 @@ export function KeysTab({ act }: { act: Act }) {
             </div>
           ))}
         </div>
+        {keyPager}
         <div className="alert" style={{ marginTop: 14 }}>
           <Icon name="info" size={16} /> Revoke a key only if it is compromised. In production the private keys live in a hardware security module and rotation happens there.
         </div>
@@ -147,13 +150,12 @@ export function OutboxTab({ act }: { act: Act }) {
   const [channel, setChannel] = useState('');
   const [status, setStatus] = useState('');
   const [q, setQ] = useState('');
-  const [page, setPage] = useState(0);
   const [open, setOpen] = useState<string | null>(null);
   const qs = new URLSearchParams({ take: '500', ...(channel ? { channel } : {}), ...(status ? { status } : {}), ...(q.trim().length >= 2 ? { q: q.trim() } : {}) });
   const notes = useApi<any[]>(`/admin/notifications?${qs}`);
   const summary = useApi<any>('/admin/notifications/summary');
   const all = notes.data ?? [];
-  const { rows, pages } = paginate(all, page);
+  const { rows, pager, setPage } = usePagination(all, { label: 'messages' });
   const s = summary.data;
 
   return (
@@ -212,7 +214,7 @@ export function OutboxTab({ act }: { act: Act }) {
             </tbody>
           </table>
         )}
-        <Pager page={page} pages={pages} total={all.length} onPage={setPage} />
+        {pager}
         <p className="muted" style={{ marginTop: 10 }}>Sign-in codes are included here in development only; in production the SMS gateway and mail provider deliver them and the outbox keeps the record.</p>
       </div>
     </>
@@ -227,6 +229,8 @@ export function HealthTab({ users, act }: { users: any[]; act: Act }) {
   const health = useApi<any>('/health/ready');
   const d = system.data;
   const byEmail = useMemo(() => new Map(users.map((u) => [u.email, u])), [users]);
+  const { rows: integRows, pager: integPager } = usePagination<any>(d?.integrations, { label: 'integrations' });
+  const { rows: failedRows, pager: failedPager } = usePagination<any>(d?.accountsWithFailedSignIns, { label: 'accounts' });
   const tones: Record<string, string> = { OK: 'ok', IDLE: 'warn', NEVER_USED: '', REVOKED: 'bad' };
 
   return (
@@ -252,7 +256,7 @@ export function HealthTab({ users, act }: { users: any[]; act: Act }) {
           <h2>Integrations</h2>
           {d?.integrations?.length === 0 && <div className="empty">No API clients registered.</div>}
           <div className="integ-list">
-            {d?.integrations?.map((c: any) => (
+            {integRows.map((c: any) => (
               <div key={c.id} className="integ">
                 <div className="ico"><Icon name="plug" size={18} /></div>
                 <div style={{ flex: 1 }}>
@@ -264,6 +268,7 @@ export function HealthTab({ users, act }: { users: any[]; act: Act }) {
               </div>
             ))}
           </div>
+          {integPager}
           <p className="muted" style={{ marginTop: 10 }}>Manage API keys on the Integration page. Idle = no call for 7 days.</p>
         </div>
       </div>
@@ -274,7 +279,7 @@ export function HealthTab({ users, act }: { users: any[]; act: Act }) {
           <table>
             <thead><tr><th>Account</th><th>Role</th><th>Failed attempts</th><th>Locked until</th><th /></tr></thead>
             <tbody>
-              {d.accountsWithFailedSignIns.map((u: any) => {
+              {failedRows.map((u: any) => {
                 const full = byEmail.get(u.email);
                 const locked = u.lockedUntil && new Date(u.lockedUntil) > new Date();
                 return (
@@ -294,6 +299,7 @@ export function HealthTab({ users, act }: { users: any[]; act: Act }) {
             </tbody>
           </table>
         )}
+        {failedPager}
         <p className="muted" style={{ marginTop: 10 }}>Five wrong passwords or sign-in codes lock an account for 15 minutes. Repeated failures on one account can mean a guessing attack.</p>
       </div>
     </>
@@ -304,13 +310,12 @@ export function HealthTab({ users, act }: { users: any[]; act: Act }) {
 
 export function AuditTab({ users }: { users: any[] }) {
   const [f, setF] = useState({ action: '', entity: '', actorId: '', from: '', to: '' });
-  const [page, setPage] = useState(0);
   const [open, setOpen] = useState<string | null>(null);
   const qs = new URLSearchParams({ take: '500', ...Object.fromEntries(Object.entries(f).filter(([, v]) => v)) });
   const audit = useApi<any[]>(`/admin/audit?${qs}`);
   const names = useMemo(() => new Map(users.map((u) => [u.id, u.fullName])), [users]);
   const all = audit.data ?? [];
-  const { rows, pages } = paginate(all, page, 30);
+  const { rows, pager, setPage } = usePagination(all, { label: 'entries' });
   const set = (k: keyof typeof f) => (v: string) => { setF((x) => ({ ...x, [k]: v })); setPage(0); };
 
   return (
@@ -351,7 +356,7 @@ export function AuditTab({ users }: { users: any[] }) {
           </tbody>
         </table>
       )}
-      <Pager page={page} pages={pages} total={all.length} onPage={setPage} />
+      {pager}
       <p className="muted" style={{ marginTop: 10 }}>Every change made through the system is recorded here and cannot be edited or deleted. Showing up to 500 newest entries for the filters.</p>
     </div>
   );

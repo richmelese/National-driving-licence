@@ -26,6 +26,13 @@ const TONE: Record<string, 'ok' | 'warn' | 'bad' | ''> = {
   EXPIRED: 'bad',
   TERMINATED: 'bad',
   FORGED: 'bad',
+  VALID: 'ok',
+  PRINTED: 'ok',
+  COLLECTED: 'ok',
+  CARD_REPLACED: 'bad',
+  INVALID_SIGNATURE: 'bad',
+  REVOKED_KEY: 'bad',
+  NOT_FOUND: 'bad',
 };
 
 export function Badge({ value }: { value?: string | null }) {

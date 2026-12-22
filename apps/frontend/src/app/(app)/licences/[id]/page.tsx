@@ -2,22 +2,37 @@
 
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { use, useState } from 'react';
+import { use, useMemo } from 'react';
+import { Icon } from '@/components/Icons';
+import { LicenceCardView } from '@/components/LicenceCardView';
+import { usePagination } from '@/components/Pagination';
 import { Badge, ErrorBox, Feedback, Field, formData, useAction, useApi } from '@/components/ui';
-import { api, fmtDate } from '@/lib/api';
+import { api, ApiError, fmtDate } from '@/lib/api';
+import { REPRINT_REASON_LABEL } from '@/lib/card-print';
 import { hasRole, useAuth } from '@/lib/auth';
+
+const CARD_EVENTS: Record<string, { label: string; tone: string }> = {
+  CARD_PRINTED: { label: 'Card printed', tone: 'ok' },
+  CARD_REPRINT_AUTHORIZED: { label: 'Reprint authorised', tone: 'warn' },
+  CARD_COLLECTED: { label: 'Collected by holder', tone: 'ok' },
+};
+const reasonText = (code?: string) => (code && code in REPRINT_REASON_LABEL ? REPRINT_REASON_LABEL[code as keyof typeof REPRINT_REASON_LABEL].en : code);
 
 export default function LicenceDetail({ params }: { params: Promise<{ id: string }> }) {
   const { id } = use(params);
   const { user } = useAuth();
   const { data: l, error, reload } = useApi<any>(`/licences/${id}`);
-  const [card, setCard] = useState<any>(null);
   const act = useAction();
   const router = useRouter();
   const officer = hasRole(user, 'LICENSING_OFFICER');
   const approver = hasRole(user, 'LICENSING_APPROVER');
   const canCard = hasRole(user, 'LICENSING_OFFICER', 'LICENSING_APPROVER', 'CARD_PRINTER');
   const apps = useApi<any[]>(l ? `/applications?driverId=${l.driver.id}` : null);
+  const appPage = usePagination(apps.data, { label: 'applications' });
+  const eventPage = usePagination<any>(l?.events, { label: 'events' });
+  const cardApi = useApi<any>(canCard ? `/licences/${id}/card` : null);
+  const cardEvents = useMemo(() => (l?.events ?? []).filter((e: any) => CARD_EVENTS[e.type]), [l?.events]);
+  const cardEventPage = usePagination<any>(cardEvents, { label: 'card events' });
 
   /** Renewal and replacement go through an application approved by L2 (W6.6, W6.7). */
   const openApp = (body: object, msg: string) =>
@@ -31,7 +46,7 @@ export default function LicenceDetail({ params }: { params: Promise<{ id: string
     act.run(async () => {
       const r = await api(path, { body });
       reload();
-      setCard(null);
+      cardApi.reload();
       return r;
     }, msg);
 
@@ -61,7 +76,7 @@ export default function LicenceDetail({ params }: { params: Promise<{ id: string
         </div>
       )}
 
-      <div className="grid cols-2">
+      <div>
         <div className="card">
           <h2>Categories</h2>
           <table>
@@ -78,22 +93,15 @@ export default function LicenceDetail({ params }: { params: Promise<{ id: string
             </tbody>
           </table>
         </div>
+      </div>
 
-        <div className="card">
-          <h2>Digital card & soft QR</h2>
-          {canCard && !card && (
-            <button className="secondary" onClick={() => void act.run(async () => setCard(await api(`/licences/${l.id}/card`)))}>
-              Generate signed QR
-            </button>
-          )}
-          {card && (
-            <div style={{ textAlign: 'center' }}>
-              {/* eslint-disable-next-line @next/next/no-img-element */}
-              <img src={card.qr} alt="Licence QR code" width={220} height={220} />
-              <p><a href={card.verificationUrl} target="_blank">Open verification page</a></p>
-            </div>
-          )}
+      <div className="card">
+        <div className="card-head">
+          <h2><Icon name="card" /> Licence card</h2>
+          <span className="muted" style={{ fontSize: 12.5 }}>Digital view of the card with the signed soft QR (ISO/IEC 18013-1 fields)</span>
         </div>
+        <ErrorBox error={cardApi.error instanceof ApiError && cardApi.error.status === 404 ? null : cardApi.error} />
+        <LicenceCardView licence={l} qr={cardApi.data?.qr} verificationUrl={cardApi.data?.verificationUrl} loadImages={canCard || hasRole(user, 'LICENSING_SUPERVISOR', 'REGIONAL_SUPERVISOR')} />
       </div>
 
       {(officer || approver) && (
@@ -144,7 +152,7 @@ export default function LicenceDetail({ params }: { params: Promise<{ id: string
           <table>
             <thead><tr><th>Application</th><th>Type</th><th>Categories</th><th>Opened</th><th>Card</th><th>Status</th></tr></thead>
             <tbody>
-              {apps.data.map((a) => (
+              {appPage.rows.map((a) => (
                 <tr key={a.id}>
                   <td className="mono"><Link href={`/applications/${a.id}`}>{a.applicationNumber}</Link></td>
                   <td>{a.type.replaceAll('_', ' ').toLowerCase()}</td>
@@ -156,16 +164,45 @@ export default function LicenceDetail({ params }: { params: Promise<{ id: string
               ))}
             </tbody>
           </table>
+          {appPage.pager}
         </div>
       )}
 
       <div className="card">
+        <h2><Icon name="history" /> Card history</h2>
+        {cardEvents.length === 0 ? (
+          <div className="empty">No card has been printed for this licence yet.</div>
+        ) : (
+          <table>
+            <thead><tr><th>When</th><th>Event</th><th>Card serial</th><th>Version</th><th>Application</th><th>Details</th></tr></thead>
+            <tbody>
+              {cardEventPage.rows.map((e: any) => {
+                const d = (e.data ?? {}) as Record<string, any>;
+                return (
+                  <tr key={e.id}>
+                    <td>{new Date(e.at).toLocaleString()}</td>
+                    <td><span className={`badge ${CARD_EVENTS[e.type]!.tone}`}>{CARD_EVENTS[e.type]!.label}</span></td>
+                    <td className="mono">{d.cardSerial ?? d.serial ?? d.oldSerial ?? '—'}</td>
+                    <td>{d.newCardVersion ? <>v{d.oldCardVersion ?? '?'} → v{d.newCardVersion}</> : d.cardVersion ? `v${d.cardVersion}` : '—'}</td>
+                    <td className="mono">{d.applicationId ? <Link href={`/applications/${d.applicationId}`}>{d.applicationNumber ?? 'open'}</Link> : d.applicationNumber ?? '—'}</td>
+                    <td>{[reasonText(d.reasonCode), d.collectorIdMethod && `ID: ${String(d.collectorIdMethod).toLowerCase()}`, d.printerId && `printer ${d.printerId}`, e.reason].filter(Boolean).join(' · ') || '—'}</td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        )}
+        {cardEventPage.pager}
+      </div>
+
+      <div className="card">
         <h2>History</h2>
         <ul className="timeline">
-          {l.events.map((e: any) => (
+          {eventPage.rows.map((e: any) => (
             <li key={e.id}><strong>{e.type}</strong> · {new Date(e.at).toLocaleString()}{e.reason && <> — {e.reason}</>}</li>
           ))}
         </ul>
+        {eventPage.pager}
       </div>
     </>
   );

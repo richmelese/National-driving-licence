@@ -3,6 +3,7 @@
 import { EDUCATION_LABELS, EDUCATION_LEVELS, EducationLevel, LICENCE_CATEGORIES } from '@dms/shared';
 import { Fragment, ReactNode, useState } from 'react';
 import { Icon } from '@/components/Icons';
+import { usePagination } from '@/components/Pagination';
 import { ErrorBox, Feedback, Field, useAction, useApi } from '@/components/ui';
 import { api, fmtDate } from '@/lib/api';
 import { hasRole, useAuth } from '@/lib/auth';
@@ -221,6 +222,9 @@ export default function MasterDataPage() {
   const open = (changes.data ?? []).filter((c) => c.status === 'PENDING' || c.status === 'APPROVED');
   const decided = (changes.data ?? []).filter((c) => c.status === 'REJECTED' || c.status === 'APPLIED');
   const openFor = (entity: Entity, key: string) => open.find((c) => c.entity === entity && c.key === key);
+  const openPage = usePagination(open, { label: 'changes' });
+  const codePage = usePagination(codes.data, { label: 'codes' });
+  const feePage = usePagination(fees.data, { label: 'fees' });
 
   const submit = (entity: Entity, key: string, payload: Record<string, unknown>, fd: FormData, form?: HTMLFormElement) => {
     if (!Object.keys(payload).length) {
@@ -293,9 +297,10 @@ export default function MasterDataPage() {
           <ErrorBox error={changes.error} />
           {changes.loading && !changes.data && <div className="empty">Loading…</div>}
           {changes.data && open.length === 0 && <div className="empty">No changes awaiting approval or scheduled.</div>}
-          {open.map((c) => (
+          {openPage.rows.map((c) => (
             <PendingChange key={c.id} c={c} me={user?.id} canApprove={canApprove} act={act} onDone={reloadAll} />
           ))}
+          {openPage.pager}
         </Card>
       )}
 
@@ -405,7 +410,7 @@ export default function MasterDataPage() {
                 <tr><th>Code</th><th>Description</th><th>Medical</th><th>Status</th><th /></tr>
               </thead>
               <tbody>
-                {codes.data.map((c) =>
+                {codePage.rows.map((c) =>
                   proposing === `LICENCE_CODE:${c.code}` ? (
                     <tr key={c.code}>
                       <td className="mono"><strong>{c.code}</strong></td>
@@ -447,6 +452,7 @@ export default function MasterDataPage() {
             </table>
           </div>
         )}
+        {codePage.pager}
         <p className="muted" style={{ marginBottom: 0 }}>
           Codes 10–44 cover adapted vehicles; 79(…) carries a restriction kept from a legacy licence and is entered per licence. Medical codes are set from medical fitness results.
         </p>
@@ -486,7 +492,7 @@ export default function MasterDataPage() {
                 <tr><th>Code</th><th>Description</th><th style={{ textAlign: 'right' }}>Amount (ETB)</th><th>Status</th><th>Updated</th><th /></tr>
               </thead>
               <tbody>
-                {fees.data.map((f) =>
+                {feePage.rows.map((f) =>
                   proposing === `FEE:${f.code}` ? (
                     <tr key={f.code}>
                       <td className="mono"><strong>{f.code}</strong></td>
@@ -529,6 +535,7 @@ export default function MasterDataPage() {
             </table>
           </div>
         )}
+        {feePage.pager}
       </Card>
 
       {canPropose && (
@@ -722,6 +729,7 @@ function ChangeHistory({ rows }: { rows: Change[] }) {
   const [entity, setEntity] = useState<Entity | ''>('');
   const [open, setOpen] = useState<string | null>(null);
   const shown = rows.filter((r) => !entity || r.entity === entity);
+  const page = usePagination(shown, { label: 'changes' });
   return (
     <Card
       title="Change history"
@@ -741,7 +749,7 @@ function ChangeHistory({ rows }: { rows: Change[] }) {
               <tr><th>Item</th><th>Status</th><th>Effective</th><th>Proposed by</th><th>Decided by</th><th>Applied</th><th>Reason / note</th><th /></tr>
             </thead>
             <tbody>
-              {shown.map((c) => (
+              {page.rows.map((c) => (
                 <Fragment key={c.id}>
                   <tr>
                     <td>{ENTITY_LABEL[c.entity]} <span className="mono badge">{c.key}</span></td>
@@ -767,12 +775,14 @@ function ChangeHistory({ rows }: { rows: Change[] }) {
           </table>
         </div>
       )}
+      {page.pager}
     </Card>
   );
 }
 
 function VersionHistory({ category, educationLabel }: { category: string; educationLabel: (code: string) => string }) {
   const versions = useApi<Version[]>(`/master-data/categories/${encodeURIComponent(category)}/versions`);
+  const page = usePagination(versions.data, { label: 'versions' });
   return (
     <div style={{ padding: '4px 0' }}>
       <h3 style={{ margin: '0 0 6px' }}>Versions of category <span className="mono">{category}</span></h3>
@@ -785,7 +795,7 @@ function VersionHistory({ category, educationLabel }: { category: string; educat
             <tr><th>Valid from</th><th>Valid to</th><th>Min age</th><th>Health</th><th>Education</th><th>Experience</th><th>Requires</th><th>Theory / practical</th><th>Trailer</th><th>Active</th><th>Change</th></tr>
           </thead>
           <tbody>
-            {versions.data.map((v) => {
+            {page.rows.map((v) => {
               const d = v.data as unknown as CategoryRule;
               return (
                 <tr key={v.id} style={v.validTo ? { opacity: 0.75 } : undefined}>
@@ -806,6 +816,7 @@ function VersionHistory({ category, educationLabel }: { category: string; educat
           </tbody>
         </table>
       )}
+      {page.pager}
     </div>
   );
 }

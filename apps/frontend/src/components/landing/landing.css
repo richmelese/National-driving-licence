@@ -6,6 +6,7 @@
    ─────────────────────────────────────────────────────────────────────────── */
 
 .landing {
+  font-family: var(--ld-font, 'Poppins'), 'Noto Sans Ethiopic', 'Nyala', system-ui, -apple-system, 'Segoe UI', sans-serif;
   --ld-ink: #0f3b37;
   --ld-ink-2: #0a2b28;
   --ld-ink-3: #1d5d55;
@@ -51,14 +52,17 @@
 .ld-top-right { display: flex; align-items: center; gap: 20px; position: relative; z-index: 1; }
 .ld-top-link { display: none; color: #cfe3df; }
 .landing .ld-top-link:hover { color: #fff; }
-.landing .ld-lang { position: relative; display: flex; align-items: center; margin: 0; font-size: inherit; font-weight: 500; color: #cfe3df; }
-.ld-lang svg { position: absolute; left: 8px; pointer-events: none; }
-.landing .ld-lang select {
-  height: 28px; width: auto; padding: 0 8px 0 26px; font-size: 12.5px; background: transparent; color: #cfe3df;
-  border: 1px solid rgba(255, 255, 255, 0.2); border-radius: 6px; box-shadow: none; cursor: pointer;
+/* Language pill: globe · code · chevron, with the real <select> laid invisibly over it. */
+.landing .ld-lang {
+  position: relative; display: inline-flex; align-items: center; gap: 6px; height: 28px; margin: 0; padding: 0 9px;
+  border: 1px solid rgba(255, 255, 255, 0.22); border-radius: 6px; font-size: 12.5px; font-weight: 600; color: #e6f1ef; cursor: pointer;
+  transition: border-color 0.15s, background 0.15s;
 }
-.landing .ld-lang select:hover { color: #fff; border-color: rgba(255, 255, 255, 0.35); }
-.landing .ld-lang select:focus { box-shadow: 0 0 0 2px rgba(226, 184, 99, 0.5); }
+.landing .ld-lang:hover { border-color: rgba(255, 255, 255, 0.45); background: rgba(255, 255, 255, 0.06); color: #fff; }
+.landing .ld-lang:focus-within { box-shadow: 0 0 0 2px rgba(226, 184, 99, 0.5); }
+.ld-lang svg { pointer-events: none; flex: none; }
+.ld-lang .ld-lang-chev { opacity: 0.8; }
+.landing .ld-lang select { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; border: 0; padding: 0; }
 .ld-lang option { color: var(--ld-slate-900); }
 .ld-top-flag { position: absolute; left: 58%; top: 0; height: 100%; display: none; transform: skewX(-35deg); }
 .ld-top-flag span { width: 14px; }
@@ -331,3 +335,13 @@
 .ld-impact-note { margin: 18px 0 10px; font-size: 13px; line-height: 1.6; color: #cfe3df; }
 .ld-langs { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 6px; }
 .ld-langs li { padding: 4px 10px; border-radius: 999px; border: 1px solid rgba(226, 184, 99, 0.35); background: rgba(226, 184, 99, 0.08); color: #f3e2b8; font-size: 12px; font-weight: 500; }
+
+.landing button, .landing input, .landing select, .landing textarea { font-family: inherit; }
+
+/* Poppins sets wider than the system font: keep the two-line title and the heavier button text of the reference design. */
+.landing .ld-btn-gold, .landing .ld-btn-ghost, .landing .ld-btn-outline { font-weight: 600; }
+.landing .ld-login { font-weight: 600; }
+.ld-hero h1 { letter-spacing: -0.02em; }
+.ld-lang .ld-lang-chev { transform: rotate(90deg); }
+@media (min-width: 1024px) { .ld-hero-copy { flex: 1.25; } .ld-hero-art-wrap { flex: 1; } }
+@media (min-width: 1280px) { .ld-hero h1 { font-size: 41px; } }

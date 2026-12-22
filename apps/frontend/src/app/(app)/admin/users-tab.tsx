@@ -2,10 +2,11 @@
 
 import { REGIONS, ROLES, ROLE_LABELS, roleConflicts, type Role } from '@dms/shared';
 import { useMemo, useState } from 'react';
+import { usePagination } from '@/components/Pagination';
 import { Badge, ErrorBox, Field, formData, useAction } from '@/components/ui';
 import { api, fmtDate } from '@/lib/api';
 import { useI18n } from '@/lib/i18n';
-import { Drawer, Kpi, Pager, Search, ago, downloadCsv, initials, paginate } from './admin-ui';
+import { Drawer, Kpi, Search, ago, downloadCsv, initials } from './admin-ui';
 
 const PASSWORD_HINT = 'At least 10 characters with upper and lower case letters, a digit and a symbol';
 const label = (r: string) => ROLE_LABELS[r as Role] ?? r;
@@ -48,7 +49,6 @@ export function UsersTab({ users, orgs, act }: { users: { data: any[] | null; er
   const [q, setQ] = useState('');
   const [roleFilter, setRoleFilter] = useState('');
   const [status, setStatus] = useState('');
-  const [page, setPage] = useState(0);
   const [panel, setPanel] = useState<null | { mode: 'new' } | { mode: 'edit'; user: any } | { mode: 'password'; user: any }>(null);
 
   const all = users.data ?? [];
@@ -64,7 +64,7 @@ export function UsersTab({ users, orgs, act }: { users: { data: any[] | null; er
       return true;
     });
   }, [all, q, roleFilter, status]);
-  const { rows, pages } = paginate(filtered, page);
+  const { rows, pager, setPage } = usePagination(filtered, { label: 'users' });
 
   const done = (msg: string) => async (fn: () => Promise<unknown>) => {
     await act.run(async () => { const r = await fn(); setPanel(null); users.reload(); return r; }, msg);
@@ -155,7 +155,7 @@ export function UsersTab({ users, orgs, act }: { users: { data: any[] | null; er
             </tbody>
           </table>
         )}
-        <Pager page={page} pages={pages} total={filtered.length} onPage={setPage} />
+        {pager}
       </div>
 
       {panel?.mode === 'new' && <UserForm orgs={orgs} busy={act.busy} onClose={() => setPanel(null)} onSubmit={(body) => done('User created')(() => api('/admin/users', { body }))} />}

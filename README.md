@@ -113,6 +113,11 @@ Demo users (password `Password123!`, development only). Role codes follow the po
 | Tint additions | Return for correction (30-day deadline), VLT meter register with calibration, overdue alerts to the responsible role and its supervisor, reasoned and audited access to medical and security data, medical board membership |
 | Police | Offline capture queue with exactly-once sync, supervisor report by area, type and sanction step |
 | Reporting | Role-scoped reports (regional and national), auditor's read-only audit trail, S1 system health (integrations, API calls, failed sign-ins, locked accounts) |
+| Fayda registration | Driver registration starts from the Fayda FIN: one-time code to the holder's phone, then name, date of birth, sex, address and photo fill in automatically |
+| Exam rules | Pass mark 70 %, separation of duties (staff cannot proctor or grade their own test), passed candidates locked, attempt numbers, INCOMPLETE practical outcome with remarks, kiosk liveness watchdog and key blocking, question suspend/reinstate, Assessments overview (`/assessments`) |
+| Licence card printing (DL5) | Readiness check (identity, training, test, medical, photo and signature), print queue, CR80 card PDF with ISO/IEC 18013-1 numbered fields and signed QR, blank-card stock batches with serial check, supervisor-authorised reprint with a reason (print defect, printer jam, faulty card stock, damaged before handover, data correction, version changed) that marks the old card spoiled and makes its QR verify as "card replaced", handover with identity confirmation and SMS |
+| Tint certificate and sticker (TP6) | A5 e-certificate with the permitted VLT table, authorised drivers and verification QR; 85 × 85 mm windscreen sticker with QR, plate, permit number and expiry, for printing on tamper-evident (void-if-removed) film |
+| Admin and lists | Tabbed admin console; every list is paged (server-side paging for drivers, licences and applications, with search) |
 
 ## Assumptions to confirm
 

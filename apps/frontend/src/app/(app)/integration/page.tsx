@@ -3,6 +3,7 @@
 import { LICENCE_CATEGORIES, REGIONS } from '@dms/shared';
 import { useMemo, useState } from 'react';
 import { Icon } from '@/components/Icons';
+import { usePagination } from '@/components/Pagination';
 import { ErrorBox, Feedback, Field, formData, useAction, useApi } from '@/components/ui';
 import { api, fmtDate } from '@/lib/api';
 import { hasRole, useAuth } from '@/lib/auth';
@@ -47,6 +48,7 @@ function ClientsCard() {
   const act = useAction();
   const [created, setCreated] = useState<{ name: string; apiKey: string } | null>(null);
   const [copied, setCopied] = useState(false);
+  const clientPage = usePagination(clients.data, { label: 'clients' });
 
   return (
     <div className="card">
@@ -116,7 +118,7 @@ function ClientsCard() {
         <table style={{ marginTop: 16 }}>
           <thead><tr><th>Name</th><th>Region</th><th>Scopes</th><th>Key prefix</th><th>Status</th><th>Last used</th><th></th></tr></thead>
           <tbody>
-            {clients.data.map((c) => (
+            {clientPage.rows.map((c) => (
               <tr key={c.id}>
                 <td><strong>{c.name}</strong><div className="muted">created {fmtDate(c.createdAt)}</div></td>
                 <td>{c.region ?? 'National'}</td>
@@ -147,6 +149,7 @@ function ClientsCard() {
           </tbody>
         </table>
       )}
+      {clientPage.pager}
     </div>
   );
 }
@@ -222,42 +225,50 @@ function MappingsCard({ admin }: { admin: boolean }) {
       {mappings.loading && !mappings.data && <div className="spinner" />}
       {mappings.data && mappings.data.length === 0 && <div className="empty">No mappings defined</div>}
       {grouped.map(([src, rows]) => (
-        <div key={src} style={{ marginTop: 14 }}>
-          <h3 style={{ margin: '0 0 8px' }}><span className="badge">{src}</span> <span className="muted" style={{ fontSize: 13, fontWeight: 400 }}>{rows.length} codes</span></h3>
-          <table>
-            <thead><tr><th>Source code</th><th>National category</th><th>Codes</th><th>Note</th>{admin && <th></th>}</tr></thead>
-            <tbody>
-              {rows.map((m) => (
-                <tr key={m.id}>
-                  <td className="mono">{m.sourceCode}</td>
-                  <td><span className="badge ok">{m.nationalCategory}</span></td>
-                  <td>{m.codes.length ? m.codes.join(', ') : <span className="muted">—</span>}</td>
-                  <td className="muted">{m.note ?? '—'}</td>
-                  {admin && (
-                    <td>
-                      <button
-                        className="secondary"
-                        disabled={act.busy}
-                        onClick={() => {
-                          if (!window.confirm(`Delete mapping ${m.source} ${m.sourceCode} → ${m.nationalCategory}?`)) return;
-                          void act.run(async () => {
-                            const r = await api(`/integration/category-mappings/${m.id}`, { method: 'DELETE' });
-                            reloadAll();
-                            return r;
-                          }, 'Mapping deleted');
-                        }}
-                      >
-                        Delete
-                      </button>
-                    </td>
-                  )}
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+        <MappingGroup key={src} src={src} rows={rows} admin={admin} act={act} reloadAll={reloadAll} />
       ))}
       <StandardizeTool />
+    </div>
+  );
+}
+
+function MappingGroup({ src, rows: all, admin, act, reloadAll }: { src: string; rows: Mapping[]; admin: boolean; act: ReturnType<typeof useAction>; reloadAll: () => void }) {
+  const { rows, pager } = usePagination(all, { label: 'codes' });
+  return (
+    <div style={{ marginTop: 14 }}>
+      <h3 style={{ margin: '0 0 8px' }}><span className="badge">{src}</span> <span className="muted" style={{ fontSize: 13, fontWeight: 400 }}>{all.length} codes</span></h3>
+      <table>
+        <thead><tr><th>Source code</th><th>National category</th><th>Codes</th><th>Note</th>{admin && <th></th>}</tr></thead>
+        <tbody>
+          {rows.map((m) => (
+            <tr key={m.id}>
+              <td className="mono">{m.sourceCode}</td>
+              <td><span className="badge ok">{m.nationalCategory}</span></td>
+              <td>{m.codes.length ? m.codes.join(', ') : <span className="muted">—</span>}</td>
+              <td className="muted">{m.note ?? '—'}</td>
+              {admin && (
+                <td>
+                  <button
+                    className="secondary"
+                    disabled={act.busy}
+                    onClick={() => {
+                      if (!window.confirm(`Delete mapping ${m.source} ${m.sourceCode} → ${m.nationalCategory}?`)) return;
+                      void act.run(async () => {
+                        const r = await api(`/integration/category-mappings/${m.id}`, { method: 'DELETE' });
+                        reloadAll();
+                        return r;
+                      }, 'Mapping deleted');
+                    }}
+                  >
+                    Delete
+                  </button>
+                </td>
+              )}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      {pager}
     </div>
   );
 }

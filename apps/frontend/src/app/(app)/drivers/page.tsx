@@ -1,10 +1,10 @@
 'use client';
 
-import { EDUCATION_LABELS, EDUCATION_LEVELS, REGIONS } from '@dms/shared';
 import Link from 'next/link';
 import { useState } from 'react';
-import { Badge, ErrorBox, Feedback, Field, formData, useAction, useApi } from '@/components/ui';
-import { api, fmtDate } from '@/lib/api';
+import { useServerPagination } from '@/components/Pagination';
+import { Badge, ErrorBox, useApi } from '@/components/ui';
+import { fmtDate } from '@/lib/api';
 import { hasRole, useAuth } from '@/lib/auth';
 import { useI18n } from '@/lib/i18n';
 import { RegisterDriver } from './register';
@@ -14,7 +14,10 @@ export default function DriversPage() {
   const { user } = useAuth();
   const [q, setQ] = useState('');
   const [query, setQuery] = useState('');
-  const { data, error, reload } = useApi<any[]>(`/drivers${query ? `?q=${encodeURIComponent(query)}` : ''}`);
+  const pg = useServerPagination(25);
+  const { data, error, loading, reload } = useApi<{ items: any[]; total: number }>(
+    `/drivers?paged=1&skip=${pg.skip}&take=${pg.take}${query ? `&q=${encodeURIComponent(query)}` : ''}`,
+  );
 
   return (
     <>
@@ -28,7 +31,8 @@ export default function DriversPage() {
           className="row"
           onSubmit={(e) => {
             e.preventDefault();
-            setQuery(q);
+            setQuery(q.trim());
+            pg.reset();
           }}
         >
           <div className="field">
@@ -40,7 +44,7 @@ export default function DriversPage() {
           </div>
         </form>
         <ErrorBox error={error} />
-        <table>
+        <table style={{ opacity: loading ? 0.55 : 1, transition: 'opacity .15s' }}>
           <thead>
             <tr>
               <th>NDIN</th>
@@ -52,7 +56,12 @@ export default function DriversPage() {
             </tr>
           </thead>
           <tbody>
-            {data?.map((d) => (
+            {data && !data.items.length && (
+              <tr>
+                <td colSpan={6} className="muted">No drivers found.</td>
+              </tr>
+            )}
+            {data?.items.map((d) => (
               <tr key={d.id}>
                 <td className="mono">
                   <Link href={`/drivers/${d.id}`}>{d.ndin}</Link>
@@ -77,6 +86,7 @@ export default function DriversPage() {
             ))}
           </tbody>
         </table>
+        {data && pg.pager(data.total, 'drivers')}
       </div>
     </>
   );

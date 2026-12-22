@@ -3,6 +3,7 @@
 import Link from 'next/link';
 import { useState } from 'react';
 import { MetersCard } from '../../tint/meters-card';
+import { usePagination } from '@/components/Pagination';
 import { Feedback, Field, formData, useAction, useApi } from '@/components/ui';
 import { api, fmtDate } from '@/lib/api';
 import { hasRole, useAuth } from '@/lib/auth';
@@ -22,6 +23,7 @@ export default function PoliceSupervisorPage() {
   const act = useAction();
   const [report, setReport] = useState<Report | null>(null);
   const { data: catalogue } = useApi<any>('/penalties/offences');
+  const { rows: recentRows, pager: recentPager } = usePagination(report?.recent, { label: 'violations' });
 
   const load = (f: Record<string, string> = {}) =>
     void act.run(async () => setReport(await api<Report>(`/penalties/report${Object.keys(f).length ? `?${new URLSearchParams(f)}` : ''}`)));
@@ -104,7 +106,7 @@ export default function PoliceSupervisorPage() {
             <table>
               <thead><tr><th>When</th><th>Type</th><th>Area</th><th>Plate</th><th>Details</th><th>Officer</th></tr></thead>
               <tbody>
-                {report.recent.map((r) => (
+                {recentRows.map((r) => (
                   <tr key={r.id}>
                     <td>{new Date(r.at).toLocaleString()}</td>
                     <td>{r.kind === 'TINT' ? <span className="badge warn">tint · step {r.sanctionStep}</span> : <span className="badge">offence</span>}</td>
@@ -117,6 +119,7 @@ export default function PoliceSupervisorPage() {
                 {!report.recent.length && <tr><td colSpan={6} className="muted">No records for these filters.</td></tr>}
               </tbody>
             </table>
+            {recentPager}
             <p className="muted">Report generated {fmtDate(new Date().toISOString())}.</p>
           </div>
         </>

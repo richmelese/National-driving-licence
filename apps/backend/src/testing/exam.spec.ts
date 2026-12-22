@@ -59,6 +59,7 @@ function fakePrisma(s: ReturnType<typeof session>) {
     // Returns full rows on purpose (correct answers included): the view must not pass them on.
     question: { findMany: jest.fn(async () => questions) },
     testBooking: { findFirst: jest.fn(async () => null) },
+    testResult: { count: jest.fn(async () => 0) },
     $transaction: jest.fn(async (fn: any) => fn(prisma)),
   };
   return { prisma, state };
@@ -155,6 +156,8 @@ describe('CBT kiosk (TestingService)', () => {
     expect([...view.questions[0].options].sort()).toEqual(['Go', 'Park', 'Stop', 'Yield']);
     expect(view.answers).toEqual([-1, -1]);
     expect(view.score).toBeNull();
+    expect(view.attemptNumber).toBe(1);
+    expect(view.endCode).toBeNull();
   });
 
   it('submits automatically when the violation limit is reached', async () => {

@@ -3,6 +3,7 @@
 import { TINT_PERMIT_TYPES, TINT_STATUSES } from '@dms/shared';
 import Link from 'next/link';
 import { useState } from 'react';
+import { usePagination } from '@/components/Pagination';
 import { Badge, ErrorBox, useApi } from '@/components/ui';
 import { fmtDate } from '@/lib/api';
 import { hasRole, useAuth } from '@/lib/auth';
@@ -19,6 +20,7 @@ export default function TintListPage() {
   const qs = new URLSearchParams({ ...(status && { status }), ...(type && { type }), ...(overdue && { overdue: 'true' }) }).toString();
   const { data, error } = useApi<any[]>(`/tint/permits${qs ? `?${qs}` : ''}`);
   const { data: rules } = useApi<any>('/tint/rules');
+  const { rows, pager } = usePagination(data, { label: 'permits' });
 
   return (
     <>
@@ -56,7 +58,7 @@ export default function TintListPage() {
             <tr><th>Application</th><th>Permit</th><th>{t('permitType')}</th><th>{t('plate')}</th><th>Holder</th><th>{t('region')}</th><th>{t('status')}</th><th>Due</th></tr>
           </thead>
           <tbody>
-            {data?.map((p) => (
+            {rows.map((p) => (
               <tr key={p.id}>
                 <td className="mono"><Link href={`/tint/${p.id}`}>{p.applicationNumber}</Link></td>
                 <td className="mono">{p.permitNumber ?? '—'}</td>
@@ -70,6 +72,7 @@ export default function TintListPage() {
             ))}
           </tbody>
         </table>
+        {pager}
       </div>
 
       {hasRole(user, 'TINT_INSTALLER', 'INSPECTION_STATION') && !hasRole(user, 'MOL_REVIEWER') && <MetersCard title="Your VLT meters" />}

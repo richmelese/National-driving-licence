@@ -7,6 +7,7 @@ coverage/
 .env
 .env.local
 apps/backend/keys/
+apps/backend/storage/
 *.tsbuildinfo
 deploy/.env.prod
 .env.prod

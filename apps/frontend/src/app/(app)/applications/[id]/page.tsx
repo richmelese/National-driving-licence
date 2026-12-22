@@ -2,6 +2,8 @@
 
 import Link from 'next/link';
 import { use, useState } from 'react';
+import { CardPrintPanel } from '@/components/CardPrintPanel';
+import { usePagination } from '@/components/Pagination';
 import { Badge, ErrorBox, Feedback, Field, formData, useAction, useApi } from '@/components/ui';
 import { api, fmtDate } from '@/lib/api';
 import { hasRole, useAuth } from '@/lib/auth';
@@ -20,6 +22,7 @@ const STEP_LABEL: Record<string, string> = {
   PAID: 'Fee paid',
   REJECTED: 'Rejected',
   CANCELLED: 'Cancelled',
+  REPRINT_AUTHORIZED: 'Reprint authorised (card cancelled, back to the print queue)',
 };
 
 /** One application with its eligibility, payment, decision, printing and handover — and the actions the user's role allows. */
@@ -29,10 +32,9 @@ export default function ApplicationDetail({ params }: { params: Promise<{ id: st
   const { data: a, error, reload } = useApi<any>(`/applications/${id}`);
   const act = useAction();
   const [order, setOrder] = useState<any>(null);
-  const [card, setCard] = useState<any>(null);
+  const timeline = usePagination<any>(a?.timeline, { label: 'steps' });
   const l1 = hasRole(user, 'LICENSING_OFFICER');
   const l2 = hasRole(user, 'LICENSING_APPROVER');
-  const l3 = hasRole(user, 'CARD_PRINTER');
   const applicant = !l1 && hasRole(user, 'APPLICANT');
 
   const post = (path: string, body: object, msg: string) =>
@@ -183,52 +185,22 @@ export default function ApplicationDetail({ params }: { params: Promise<{ id: st
           </div>
         )}
 
-        {l3 && ['APPROVED', 'PRINTED'].includes(a.status) && (
-          <div className="card">
-            <h2>{a.status === 'APPROVED' ? 'Print the card (L3)' : 'Hand over the card (L3)'}</h2>
-            {!card && (
-              <button className="secondary" disabled={act.busy} onClick={() => void act.run(async () => setCard(await api(`/applications/${a.id}/card`)))}>
-                Show signed card data
-              </button>
-            )}
-            {card && (
-              <div style={{ display: 'flex', gap: 16, alignItems: 'center', marginBottom: 12 }}>
-                {/* eslint-disable-next-line @next/next/no-img-element */}
-                <img src={card.qr} alt="Card QR code" width={140} height={140} />
-                <div>
-                  <div className="mono"><strong>{card.licence.licenceNumber}</strong> · v{card.licence.cardVersion}</div>
-                  <div>{card.licence.driver.fullName}</div>
-                  <div className="muted">{card.licence.categories.filter((c: any) => c.status === 'ACTIVE').map((c: any) => `${c.category}${c.trailerEndorsement ? 'E' : ''} (${fmtDate(c.expiresAt)})${c.codes.length ? ` ${c.codes.join(',')}` : ''}`).join(' · ')}</div>
-                </div>
-              </div>
-            )}
-            {a.status === 'APPROVED' ? (
-              <form onSubmit={(ev) => { const f = formData(ev); void post(`/applications/${a.id}/print`, { cardSerial: f.cardSerial }, 'Printed — the holder was told by SMS that the card is ready'); }} className="row">
-                <Field label="Card stock serial number"><input name="cardSerial" required pattern="[A-Za-z0-9-]{4,40}" /></Field>
-                <div className="field" style={{ flex: 0 }}><button disabled={act.busy}>Record print</button></div>
-              </form>
-            ) : (
-              <form onSubmit={(ev) => { const f = formData(ev); void post(`/applications/${a.id}/handover`, { identityConfirmed: f.idok === 'on', note: f.note }, 'Card handed over'); }}>
-                <label style={{ display: 'flex', gap: 6, fontWeight: 400 }}><input type="checkbox" name="idok" style={{ width: 'auto' }} /> I checked the collector&apos;s Fayda ID against the record</label>
-                <Field label="Note"><input name="note" /></Field>
-                <button disabled={act.busy}>Hand over card {a.cardSerial}</button>
-              </form>
-            )}
-          </div>
-        )}
       </div>
+
+      <CardPrintPanel a={a} reload={reload} />
 
       <div className="card">
         <h2>Timeline</h2>
         <ul className="timeline">
-          {a.timeline.map((x: any, i: number) => (
-            <li key={i}>
+          {timeline.rows.map((x: any, i: number) => (
+            <li key={timeline.offset + i}>
               <strong>{STEP_LABEL[x.step] ?? x.step}</strong> · {new Date(x.at).toLocaleString()}
               {x.by && <> · {x.by.fullName} <span className="muted">({x.by.role.toLowerCase().replaceAll('_', ' ')})</span></>}
               {x.note && <> — {x.note}</>}
             </li>
           ))}
         </ul>
+        {timeline.pager}
       </div>
     </>
   );

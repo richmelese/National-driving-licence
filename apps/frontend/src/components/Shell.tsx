@@ -3,7 +3,7 @@
 import { LANGUAGES, LanguageCode, Role } from '@dms/shared';
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
-import { ReactNode, useEffect, useState } from 'react';
+import { ReactNode, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { hasRole, useAuth } from '@/lib/auth';
 import { DictKey, useI18n } from '@/lib/i18n';
 import { Icon, IconName } from './Icons';
@@ -17,6 +17,7 @@ const NAV: { href: string; key: DictKey; icon: IconName; roles: Role[] | 'all' }
   { href: '/training', key: 'training', icon: 'user', roles: ['TRAINING_INSTITUTION', 'LICENSING_OFFICER'] },
   { href: '/test-centre', key: 'testCentre', icon: 'calendar', roles: ['TEST_CENTRE_MANAGER', 'INVIGILATOR', 'EXAMINER', 'LICENSING_OFFICER', 'TRAINING_INSTITUTION', 'LICENSING_SUPERVISOR', 'MOL_REVIEWER'] },
   { href: '/testing', key: 'testing', icon: 'book', roles: ['INVIGILATOR', 'EXAMINER', 'MOL_REVIEWER'] },
+  { href: '/assessments', key: 'assessments', icon: 'chart', roles: ['TEST_CENTRE_MANAGER', 'EXAMINER', 'INVIGILATOR', 'LICENSING_OFFICER', 'LICENSING_APPROVER', 'LICENSING_SUPERVISOR', 'REGIONAL_SUPERVISOR', 'MOL_REVIEWER', 'ANALYST', 'AUDITOR'] },
   { href: '/question-bank', key: 'questionBank', icon: 'book', roles: ['QUESTION_AUTHOR', 'QUESTION_REVIEWER', 'MASTER_DATA_MANAGER', 'MOL_REVIEWER'] },
   { href: '/legacy', key: 'legacy', icon: 'history', roles: ['LICENSING_OFFICER', 'LEGACY_OFFICER', 'LICENSING_APPROVER', 'REGIONAL_SUPERVISOR', 'LICENSING_SUPERVISOR', 'MOL_REVIEWER'] },
   { href: '/foreign', key: 'foreign', icon: 'plane', roles: ['LICENSING_OFFICER', 'LICENSING_APPROVER', 'CARD_PRINTER', 'REGIONAL_SUPERVISOR', 'LICENSING_SUPERVISOR', 'MOL_REVIEWER', 'TRAFFIC_POLICE'] },
@@ -58,6 +59,56 @@ export function Shell({ children }: { children: ReactNode }) {
   }, [loading, user, router]);
 
   useEffect(() => setMenuOpen(false), [pathname]);
+
+  /**
+   * Page hero band: a branded strip drawn behind each page's title (h1 + p.sub). It is sized from the
+   * rendered header so every page gets the same look without per-page markup; cards overlap its lower edge.
+   * Pages with their own hero (dashboard) or without an h1 are left alone.
+   */
+  const mainRef = useRef<HTMLElement>(null);
+  const [band, setBand] = useState<{ top: number; height: number } | null>(null);
+  useLayoutEffect(() => {
+    const main = mainRef.current;
+    if (!main) return;
+    let raf = 0;
+    const measure = () => {
+      cancelAnimationFrame(raf);
+      raf = requestAnimationFrame(() => {
+        const h1 = main.querySelector('h1');
+        if (!h1 || h1.closest('.db-hero, .no-band, .kiosk, .scorecard-overlay')) {
+          main.removeAttribute('data-banded');
+          setBand((b) => (b ? null : b));
+          return;
+        }
+        let head: HTMLElement = h1;
+        while (head.parentElement && head.parentElement !== main) head = head.parentElement;
+        const after = head === h1 ? h1.nextElementSibling : null;
+        const sub = after instanceof HTMLElement && after.matches('p.sub') ? after : null;
+        main.querySelectorAll('[data-band-head]').forEach((el) => el !== head && el !== sub && el.removeAttribute('data-band-head'));
+        head.setAttribute('data-band-head', '');
+        sub?.setAttribute('data-band-head', '');
+        main.setAttribute('data-banded', '');
+        const last = sub ?? head;
+        const bottom = last.getBoundingClientRect().bottom - main.getBoundingClientRect().top;
+        // Cards may overlap the band's lower edge; tabs, notices and plain text must sit on the light background.
+        let following = last.nextElementSibling as HTMLElement | null;
+        while (following && following.offsetHeight === 0) following = following.nextElementSibling as HTMLElement | null;
+        const cardNext = !!following?.matches('.card, .grid, .db-grid');
+        const next = { top: main.offsetTop, height: Math.round(bottom + (cardNext ? 70 : 12)) };
+        setBand((b) => (b && b.top === next.top && b.height === next.height ? b : next));
+      });
+    };
+    measure();
+    const mo = new MutationObserver(measure);
+    mo.observe(main, { childList: true, subtree: true, characterData: true });
+    const ro = new ResizeObserver(measure);
+    ro.observe(main);
+    return () => {
+      cancelAnimationFrame(raf);
+      mo.disconnect();
+      ro.disconnect();
+    };
+  }, [pathname, loading, user]);
 
   if (loading || !user)
     return (
@@ -153,7 +204,13 @@ export function Shell({ children }: { children: ReactNode }) {
             {new Date().toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' })}
           </div>
         </header>
-        <main className="main" key={pathname}>
+        {band && (
+          <div className="page-band" style={{ top: band.top, height: band.height }} aria-hidden>
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img src="/Emblem_of_Ethiopia.svg.webp" alt="" />
+          </div>
+        )}
+        <main className="main" key={pathname} ref={mainRef}>
           {children}
         </main>
       </div>

@@ -1,4 +1,5 @@
-import { Body, Controller, Get, Headers, HttpCode, Module, Param, Post, Query } from '@nestjs/common';
+import { Body, Controller, Get, Headers, HttpCode, Module, Param, Post, Query, Res, StreamableFile } from '@nestjs/common';
+import type { Response } from 'express';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { Role } from '@prisma/client';
 import { AuthUser, CurrentUser, Public, Roles } from '../common/auth';
@@ -6,8 +7,23 @@ import { ForeignModule } from '../foreign/foreign.module';
 import { LegacyModule } from '../legacy/legacy.module';
 import { LICENCE_READERS } from '../licences/licence-access';
 import { LicencesModule } from '../licences/licences.module';
-import { HandoverDto, ListApplicationsQuery, OpenApplicationDto, OptionalReasonDto, PaymentCallbackDto, PaymentConfirmationDto, PrintDto, ReasonDto } from './applications.dto';
+import { CardPdfService } from '../licences/card/card-pdf.service';
+import { HandoverDto, ListApplicationsQuery, OpenApplicationDto, OptionalReasonDto, PaymentCallbackDto, PaymentConfirmationDto, PrintDto, PrintQueueQuery, ReasonDto, ReprintOverrideDto } from './applications.dto';
 import { ApplicationsService } from './applications.service';
+import { CardPrintService, RenderedCard } from './card-print.service';
+import { CardStockModule } from './card-stock';
+
+/** Sends a rendered card as an inline PDF; errors before this point stay JSON. */
+function sendPdf(res: Response, card: RenderedCard) {
+  res.set({
+    'Content-Type': 'application/pdf',
+    'Content-Disposition': `inline; filename="${card.filename.replace(/[^A-Za-z0-9._-]/g, '_')}"`,
+    'Cache-Control': 'no-store',
+    'X-Card-Serial': card.serial,
+    'X-Card-Version': String(card.cardVersion),
+  });
+  return new StreamableFile(card.pdf);
+}
 
 /**
  * Licence applications (W6.5–W6.9, W7). Roles:
@@ -19,7 +35,7 @@ import { ApplicationsService } from './applications.service';
 @ApiBearerAuth()
 @Controller('applications')
 export class ApplicationsController {
-  constructor(private readonly apps: ApplicationsService) {}
+  constructor(private readonly apps: ApplicationsService, private readonly cards: CardPrintService) {}
 
   @Roles(...LICENCE_READERS, Role.APPLICANT)
   @Get('fees')
@@ -31,6 +47,13 @@ export class ApplicationsController {
   @Get('summary')
   summary(@Query() q: ListApplicationsQuery, @CurrentUser() u: AuthUser) {
     return this.apps.summary(q, u);
+  }
+
+  /** L3 print queue, oldest first (FIFO), with card readiness per application. */
+  @Roles(Role.CARD_PRINTER, Role.LICENSING_APPROVER, Role.REGIONAL_SUPERVISOR)
+  @Get('print-queue')
+  printQueue(@Query() q: PrintQueueQuery, @CurrentUser() u: AuthUser) {
+    return this.cards.queue(q, u);
   }
 
   @Roles(...LICENCE_READERS, Role.APPLICANT)
@@ -110,11 +133,34 @@ export class ApplicationsController {
     return this.apps.card(id, u);
   }
 
+  /** What is still missing before the card can be printed (photo, signature, Amharic name…). */
+  @Roles(Role.CARD_PRINTER, Role.LICENSING_OFFICER, Role.LICENSING_APPROVER)
+  @Get(':id/card/readiness')
+  readiness(@Param('id') id: string, @CurrentUser() u: AuthUser) {
+    return this.cards.readiness(id, u);
+  }
+
+  /** Specimen PDF (SPECIMEN overlay, dummy QR). Does not use up the print. */
+  @Roles(Role.CARD_PRINTER, Role.LICENSING_OFFICER, Role.LICENSING_APPROVER)
+  @Get(':id/card/preview')
+  async preview(@Param('id') id: string, @CurrentUser() u: AuthUser, @Res({ passthrough: true }) res: Response) {
+    return sendPdf(res, await this.cards.preview(id, u));
+  }
+
+  /** One-time print: returns the CR80 card PDF (front + back) and records the card stock serial. */
   @Roles(Role.CARD_PRINTER)
   @HttpCode(200)
   @Post(':id/print')
-  print(@Param('id') id: string, @Body() dto: PrintDto, @CurrentUser() u: AuthUser) {
-    return this.apps.print(id, dto.cardSerial, u);
+  async print(@Param('id') id: string, @Body() dto: PrintDto, @CurrentUser() u: AuthUser, @Res({ passthrough: true }) res: Response) {
+    return sendPdf(res, await this.cards.print(id, dto.cardSerial, dto.printerId, u));
+  }
+
+  /** Supervisor reprint override: spoils the printed card (serial + version) and re-opens one print. */
+  @Roles(Role.LICENSING_APPROVER, Role.REGIONAL_SUPERVISOR)
+  @HttpCode(200)
+  @Post(':id/reprint-override')
+  reprintOverride(@Param('id') id: string, @Body() dto: ReprintOverrideDto, @CurrentUser() u: AuthUser) {
+    return this.cards.reprintOverride(id, dto, u);
   }
 
   @Roles(Role.CARD_PRINTER)
@@ -126,8 +172,8 @@ export class ApplicationsController {
 }
 
 @Module({
-  imports: [LicencesModule, LegacyModule, ForeignModule],
+  imports: [LicencesModule, LegacyModule, ForeignModule, CardStockModule],
   controllers: [ApplicationsController],
-  providers: [ApplicationsService],
+  providers: [ApplicationsService, CardPrintService, CardPdfService],
 })
 export class ApplicationsModule {}

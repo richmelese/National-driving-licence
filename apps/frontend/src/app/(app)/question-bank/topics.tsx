@@ -2,6 +2,7 @@
 
 import { LANGUAGES } from '@dms/shared';
 import { useState } from 'react';
+import { usePagination } from '@/components/Pagination';
 import { ErrorBox, Feedback, Field, useAction } from '@/components/ui';
 import { api } from '@/lib/api';
 import { Topic, TOPIC_COLORS } from './shared';
@@ -24,6 +25,7 @@ function describe(r: Rebalanced[]) {
 export function TopicsTab({ topics, canEdit, reload }: { topics: Topic[] | null; canEdit: boolean; reload: () => void }) {
   const act = useAction();
   const [creating, setCreating] = useState(false);
+  const { rows, pager } = usePagination(topics, { label: 'topics' });
   return (
     <>
       {canEdit && (
@@ -70,7 +72,7 @@ export function TopicsTab({ topics, canEdit, reload }: { topics: Topic[] | null;
                 </tr>
               </thead>
               <tbody>
-                {topics.map((t) => (
+                {rows.map((t) => (
                   <tr key={t.code} style={{ opacity: t.active ? 1 : 0.6 }}>
                     <td>
                       <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
@@ -149,6 +151,7 @@ export function TopicsTab({ topics, canEdit, reload }: { topics: Topic[] | null;
             </table>
           </div>
         )}
+        {pager}
       </div>
     </>
   );

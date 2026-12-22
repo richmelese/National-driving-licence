@@ -4,6 +4,7 @@ import { REGIONS } from '@dms/shared';
 import Link from 'next/link';
 import { useState } from 'react';
 import { Icon, IconName } from '@/components/Icons';
+import { usePagination } from '@/components/Pagination';
 import { Badge, ErrorBox, Feedback, Field, formData, useAction, useApi } from '@/components/ui';
 import { api, fmtDate } from '@/lib/api';
 import { hasRole, useAuth } from '@/lib/auth';
@@ -117,6 +118,9 @@ export default function InstitutionsPage() {
   const detail = useApi<InstitutionDetail>(canView && selected ? `/institutions/${selected}` : null);
 
   const act = useAction();
+  const listPage = usePagination(list.data, { label: 'institutions' });
+  const expInst = usePagination(expiring.data?.institutions, { label: 'institutions' });
+  const expExam = usePagination(expiring.data?.examiners, { label: 'examiners' });
 
   const reloadAll = () => {
     list.reload();
@@ -170,7 +174,7 @@ export default function InstitutionsPage() {
                 <table>
                   <thead><tr><th>Institution</th><th>Type</th><th>Valid until</th><th>Status</th></tr></thead>
                   <tbody>
-                    {exp.institutions.map((i) => (
+                    {expInst.rows.map((i) => (
                       <tr key={i.id}>
                         <td>
                           <a href="#" onClick={(e) => { e.preventDefault(); open(i.id, i.type); }}>{i.name}</a>
@@ -184,6 +188,7 @@ export default function InstitutionsPage() {
                   </tbody>
                 </table>
               )}
+              {expInst.pager}
             </div>
             <div>
               <h3 style={{ marginTop: 0 }}>Examiner licences</h3>
@@ -193,7 +198,7 @@ export default function InstitutionsPage() {
                 <table>
                   <thead><tr><th>Examiner</th><th>Test centre</th><th>Expires</th><th>Status</th></tr></thead>
                   <tbody>
-                    {exp.examiners.map((e) => (
+                    {expExam.rows.map((e) => (
                       <tr key={e.id}>
                         <td>
                           {e.fullName}
@@ -211,6 +216,7 @@ export default function InstitutionsPage() {
                   </tbody>
                 </table>
               )}
+              {expExam.pager}
             </div>
           </div>
         </div>
@@ -301,7 +307,7 @@ export default function InstitutionsPage() {
                 </tr>
               </thead>
               <tbody>
-                {list.data.map((i) => (
+                {listPage.rows.map((i) => (
                   <tr
                     key={i.id}
                     onClick={() => setSelected(i.id === selected ? null : i.id)}
@@ -330,6 +336,7 @@ export default function InstitutionsPage() {
             </table>
           </div>
         )}
+        {listPage.pager}
       </div>
 
       {selected && (
@@ -373,6 +380,7 @@ function InstitutionDetailView({
 }) {
   const [renewing, setRenewing] = useState<string | null>(null);
   const s = d.stats ?? {};
+  const examPage = usePagination(d.examiners, { label: 'examiners' });
 
   return (
     <>
@@ -450,7 +458,7 @@ function InstitutionDetailView({
                   </tr>
                 </thead>
                 <tbody>
-                  {d.examiners.map((e) => (
+                  {examPage.rows.map((e) => (
                     <ExaminerRow
                       key={e.id}
                       e={e}
@@ -466,6 +474,7 @@ function InstitutionDetailView({
               </table>
             </div>
           )}
+          {examPage.pager}
         </>
       )}
 

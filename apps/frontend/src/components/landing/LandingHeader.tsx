@@ -48,18 +48,25 @@ export function LandingHeader() {
           </span>
           <i className="ld-top-motto">{lt('top.motto')}</i>
           <div className="ld-top-right">
+            <Link href="/complaints" className="ld-top-link">
+              {lt('top.help')}
+            </Link>
             <a href="#contact" className="ld-top-link">
               {lt('top.contact')}
             </a>
-            <label className="ld-lang">
+            <label className="ld-lang" title={LANGUAGES.find((l) => l.code === lang)?.name}>
               <Icon name="globe" size={14} />
               <select value={lang} onChange={(e) => setLang(e.target.value as LanguageCode)} aria-label={lt('top.language')}>
                 {LANGUAGES.map((l) => (
                   <option key={l.code} value={l.code}>
-                    {l.name}
+                    {l.code.toUpperCase()} · {l.name}
                   </option>
                 ))}
               </select>
+              <span className="ld-lang-code" aria-hidden>
+                {lang.toUpperCase()}
+              </span>
+              <Icon name="chevron" size={12} className="ld-lang-chev" />
             </label>
           </div>
         </div>

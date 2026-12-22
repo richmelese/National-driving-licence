@@ -3,6 +3,8 @@
 import { LICENCE_CATEGORIES } from '@dms/shared';
 import { useState } from 'react';
 import { Icon } from '@/components/Icons';
+import { LicenceCardView } from '@/components/LicenceCardView';
+import { usePagination } from '@/components/Pagination';
 import { Badge, ErrorBox, Feedback, Field, formData, useAction, useApi } from '@/components/ui';
 import { api, fmtDate } from '@/lib/api';
 
@@ -53,6 +55,9 @@ function Linked({ d, act, reload }: { d: any; act: ReturnType<typeof useAction>;
   const [form, setForm] = useState<'' | 'RENEWAL' | 'REPLACEMENT' | 'NEW_CATEGORY' | 'BOOK'>('');
   const lic = d.licence;
   const run = (fn: () => Promise<unknown>, msg: string) => void act.run(async () => { const r = await fn(); setForm(''); reload(); return r; }, msg);
+  const apps = usePagination<any>(d.applications, { label: 'applications' });
+  const bookings = usePagination<any>(d.bookings, { label: 'bookings' });
+  const penalties = usePagination<any>(d.penalties.records, { label: 'offences' });
 
   return (
     <>
@@ -93,6 +98,41 @@ function Linked({ d, act, reload }: { d: any; act: ReturnType<typeof useAction>;
         </div>
       </div>
 
+      {lic && (
+        <div className="card">
+          <div className="card-head">
+            <h2><Icon name="card" /> My licence card</h2>
+            <span className="muted" style={{ fontSize: 12.5 }}>Digital view — the printed card carries the signed QR code</span>
+          </div>
+          <LicenceCardView
+            licence={lic}
+            driver={d.driver}
+            loadImages
+            banner={(() => {
+              const ready = (d.applications ?? []).find((a: any) => a.status === 'PRINTED');
+              const waiting = (d.applications ?? []).find((a: any) => a.status === 'APPROVED');
+              if (ready)
+                return (
+                  <div className="alert ok lc-banner">
+                    <Icon name="checkCircle" size={20} />
+                    <div>
+                      <strong>Your new card is ready for collection.</strong> Collect it at the licensing office{ready.region ? ` (${ready.region})` : ''} — bring your Fayda ID or passport. Application <span className="mono">{ready.applicationNumber}</span>.
+                    </div>
+                  </div>
+                );
+              if (waiting)
+                return (
+                  <div className="alert lc-banner" style={{ background: 'var(--info-bg)', color: 'var(--info)' }}>
+                    <Icon name="info" size={20} />
+                    <div>Your application <span className="mono">{waiting.applicationNumber}</span> is approved and your card is waiting to be printed. You will get an SMS when it is ready.</div>
+                  </div>
+                );
+              return null;
+            })()}
+          />
+        </div>
+      )}
+
       {(form === 'RENEWAL' || form === 'NEW_CATEGORY' || form === 'REPLACEMENT') && (
         <div className="card">
           <h2>{form === 'RENEWAL' ? 'Renewal request' : form === 'REPLACEMENT' ? 'Replacement card' : 'New category'}</h2>
@@ -132,7 +172,7 @@ function Linked({ d, act, reload }: { d: any; act: ReturnType<typeof useAction>;
           <table>
             <thead><tr><th>Number</th><th>Type</th><th>Categories</th><th>Fee</th><th>Status</th><th /></tr></thead>
             <tbody>
-              {d.applications.map((a: any) => (
+              {apps.rows.map((a: any) => (
                 <tr key={a.id}>
                   <td className="mono">{a.applicationNumber}</td>
                   <td>{a.type.replaceAll('_', ' ').toLowerCase()}</td>
@@ -146,13 +186,14 @@ function Linked({ d, act, reload }: { d: any; act: ReturnType<typeof useAction>;
                     {['APPLIED', 'ELIGIBLE'].includes(a.status) && (
                       <button className="danger" onClick={() => { if (confirm('Cancel this application?')) run(() => api(`/applications/${a.id}/cancel`, { method: 'POST', body: {} }), 'Application cancelled'); }}>Cancel</button>
                     )}
-                    {a.status === 'PRINTED' && <span className="muted">Ready to collect</span>}
+                    {a.status === 'PRINTED' && <span className="badge ok">Ready for collection</span>}
                   </td>
                 </tr>
               ))}
             </tbody>
           </table>
         )}
+        {apps.pager}
       </div>
 
       <div className="card">
@@ -161,7 +202,7 @@ function Linked({ d, act, reload }: { d: any; act: ReturnType<typeof useAction>;
           <table>
             <thead><tr><th>When</th><th>Test</th><th>Category</th><th>Test centre</th><th>Status</th><th /></tr></thead>
             <tbody>
-              {d.bookings.map((b: any) => (
+              {bookings.rows.map((b: any) => (
                 <tr key={b.id}>
                   <td>{new Date(b.session.startsAt).toLocaleString()}</td>
                   <td>{b.session.type}</td><td>{b.category}</td>
@@ -177,6 +218,7 @@ function Linked({ d, act, reload }: { d: any; act: ReturnType<typeof useAction>;
             </tbody>
           </table>
         )}
+        {bookings.pager}
         <p className="muted">Bring your Fayda ID. You are identified again at the test centre before the test starts.</p>
       </div>
 
@@ -188,11 +230,12 @@ function Linked({ d, act, reload }: { d: any; act: ReturnType<typeof useAction>;
           <table>
             <thead><tr><th>Date</th><th>Offence</th><th>Points</th></tr></thead>
             <tbody>
-              {d.penalties.records.map((p: any) => (
+              {penalties.rows.map((p: any) => (
                 <tr key={p.id}><td>{fmtDate(p.at)}</td><td><span className="mono">{p.offenceCode}</span> {p.description} {p.serious && <Badge value="SERIOUS" />}</td><td>{p.points}</td></tr>
               ))}
             </tbody>
           </table>
+          {penalties.pager}
         </div>
       )}
     </>
@@ -202,6 +245,7 @@ function Linked({ d, act, reload }: { d: any; act: ReturnType<typeof useAction>;
 function BookTest({ driverId, run, busy, onCancel }: { driverId: string; run: (fn: () => Promise<unknown>, msg: string) => void; busy: boolean; onCancel: () => void }) {
   const [category, setCategory] = useState<string>(LICENCE_CATEGORIES[0]);
   const sessions = useApi<any[]>(`/test-sessions?bookable=1&category=${category}`);
+  const sess = usePagination(sessions.data, { label: 'sessions' });
   return (
     <div className="card">
       <div className="card-head"><h2>Book a test</h2><button className="secondary" onClick={onCancel}>Close</button></div>
@@ -214,7 +258,7 @@ function BookTest({ driverId, run, busy, onCancel }: { driverId: string; run: (f
         <table>
           <thead><tr><th>When</th><th>Test</th><th>Test centre</th><th>Language</th><th>Free seats</th><th /></tr></thead>
           <tbody>
-            {sessions.data.map((s: any) => (
+            {sess.rows.map((s: any) => (
               <tr key={s.id}>
                 <td>{new Date(s.startsAt).toLocaleString()}</td><td>{s.type}</td><td>{s.testCentre?.name ?? s.testCentreName ?? '—'}</td><td>{s.language}</td>
                 <td>{s.free ?? s.seatsLeft ?? (s.seats - (s.booked ?? 0))}</td>
@@ -226,6 +270,7 @@ function BookTest({ driverId, run, busy, onCancel }: { driverId: string; run: (f
           </tbody>
         </table>
       )}
+      {sess.pager}
       <p className="muted">To add a new category, finish training and pass the tests; the licensing office then opens the application. You can book only when your training, medical certificate and (for practical tests) written test are on record.</p>
     </div>
   );
@@ -234,13 +279,15 @@ function BookTest({ driverId, run, busy, onCancel }: { driverId: string; run: (f
 function LegacyConversion({ rows, run, busy }: { rows: any[]; run: (fn: () => Promise<unknown>, msg: string) => void; busy: boolean }) {
   const [picking, setPicking] = useState<string | null>(null);
   const slots = useApi<any[]>(picking ? `/legacy-licences/slots?legacyId=${picking}` : null);
+  const legacy = usePagination(rows, { label: 'licences' });
+  const slotPage = usePagination(slots.data, { label: 'appointments' });
   return (
     <div className="card">
       <h2><Icon name="history" /> Old licence conversion</h2>
       <table>
         <thead><tr><th>Old licence</th><th>Category</th><th>Status</th><th>Schedule year</th><th>Appointment</th><th /></tr></thead>
         <tbody>
-          {rows.map((l) => (
+          {legacy.rows.map((l) => (
             <tr key={l.id}>
               <td className="mono">{l.legacyNumber}</td><td>{l.legacyCategory}</td><td><Badge value={l.convertedAt ? 'CONVERTED' : l.status} /></td>
               <td>Year {l.scheduleYear}{l.graceUntil && <div className="muted">Grace until {fmtDate(l.graceUntil)}</div>}</td>
@@ -250,6 +297,7 @@ function LegacyConversion({ rows, run, busy }: { rows: any[]; run: (fn: () => Pr
           ))}
         </tbody>
       </table>
+      {legacy.pager}
       {picking && (
         <>
           <h3>Available appointments</h3>
@@ -259,7 +307,7 @@ function LegacyConversion({ rows, run, busy }: { rows: any[]; run: (fn: () => Pr
             <table>
               <thead><tr><th>When</th><th>Office</th><th>Free</th><th /></tr></thead>
               <tbody>
-                {slots.data.map((s: any) => (
+                {slotPage.rows.map((s: any) => (
                   <tr key={s.id}>
                     <td>{new Date(s.startsAt).toLocaleString()}</td><td>{s.organization?.name ?? s.organizationName ?? '—'}</td><td>{s.available ?? s.capacity - s.booked}</td>
                     <td><button disabled={busy} onClick={() => { run(() => api(`/legacy-licences/${picking}/appointment`, { body: { slotId: s.id } }), 'Appointment booked'); setPicking(null); }}>Book</button></td>
@@ -268,6 +316,7 @@ function LegacyConversion({ rows, run, busy }: { rows: any[]; run: (fn: () => Pr
               </tbody>
             </table>
           )}
+          {slotPage.pager}
         </>
       )}
     </div>
@@ -275,6 +324,7 @@ function LegacyConversion({ rows, run, busy }: { rows: any[]; run: (fn: () => Pr
 }
 
 function Complaints({ rows }: { rows: any[] }) {
+  const page = usePagination(rows, { label: 'complaints' });
   return (
     <div className="card">
       <div className="card-head"><h2><Icon name="message" /> My complaints</h2><a href="/complaints">File a complaint →</a></div>
@@ -282,12 +332,13 @@ function Complaints({ rows }: { rows: any[] }) {
         <table>
           <thead><tr><th>Number</th><th>About</th><th>Level</th><th>Due</th><th>Status</th></tr></thead>
           <tbody>
-            {rows.map((c) => (
+            {page.rows.map((c) => (
               <tr key={c.id}><td className="mono">{c.number}</td><td>{c.module}</td><td>{c.level.replaceAll('_', ' ').toLowerCase()}</td><td>{fmtDate(c.dueAt)}</td><td><Badge value={c.status} /></td></tr>
             ))}
           </tbody>
         </table>
       )}
+      {page.pager}
     </div>
   );
 }

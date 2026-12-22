@@ -4,6 +4,7 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useState } from 'react';
 import { DriverPicker, PickedDriver } from '@/components/DriverPicker';
+import { usePagination } from '@/components/Pagination';
 import { Badge, ErrorBox, Feedback, Field, formData, useAction, useApi } from '@/components/ui';
 import { api, fmtDate } from '@/lib/api';
 import { hasRole, useAuth } from '@/lib/auth';
@@ -40,6 +41,9 @@ export default function LegacyPage() {
   const progress = useApi<any>('/legacy-licences/progress');
   const slots = useApi<any[]>(canBook || slotAdmin ? `/legacy-licences/slots${booking ? `?legacyId=${booking.id}` : ''}` : null);
   const { data: me } = useApi<any>(slotAdmin ? '/auth/me' : null);
+  const { rows: slotRows, pager: slotPager } = usePagination(slots.data, { label: 'slots' });
+  const { rows: listRows, pager: listPager } = usePagination(list.data, { label: 'legacy licences' });
+  const { rows: ruleRows, pager: rulePager } = usePagination(rules.data, { label: 'rules' });
 
   const post = (path: string, body: object, msg: string, after?: () => void) =>
     act.run(async () => {
@@ -137,7 +141,7 @@ export default function LegacyPage() {
               <thead><tr><th>Starts</th><th>Office</th><th>Year</th><th>Free</th><th /></tr></thead>
               <tbody>
                 {slots.data?.length === 0 && <tr><td colSpan={5} className="muted">No free slots.</td></tr>}
-                {slots.data?.map((s) => (
+                {slotRows.map((s) => (
                   <tr key={s.id}>
                     <td>{new Date(s.startsAt).toLocaleString()}</td>
                     <td>{s.organization?.name ?? '—'}</td>
@@ -148,6 +152,7 @@ export default function LegacyPage() {
                 ))}
               </tbody>
             </table>
+            {slotPager}
           </div>
         )}
       </div>
@@ -166,7 +171,7 @@ export default function LegacyPage() {
         <table>
           <thead><tr><th>Number</th><th>Basis</th><th>Category</th><th>Holder</th><th>Year</th><th>{t('status')}</th><th>Actions</th></tr></thead>
           <tbody>
-            {list.data?.map((r) => (
+            {listRows.map((r) => (
               <tr key={r.id}>
                 <td className="mono">{r.legacyNumber}</td>
                 <td>{r.legalBasis}</td>
@@ -216,6 +221,7 @@ export default function LegacyPage() {
             ))}
           </tbody>
         </table>
+        {listPager}
       </div>
 
       {proposal && (
@@ -256,9 +262,10 @@ export default function LegacyPage() {
         <table>
           <thead><tr><th>Basis</th><th>Legacy</th><th>New</th><th>Restriction</th></tr></thead>
           <tbody>
-            {rules.data?.map((r) => <tr key={r.id}><td>{r.legalBasis}</td><td>{r.legacyCategory}</td><td>{r.newCategory}</td><td>{r.restrictionCode ?? '—'}</td></tr>)}
+            {ruleRows.map((r) => <tr key={r.id}><td>{r.legalBasis}</td><td>{r.legacyCategory}</td><td>{r.newCategory}</td><td>{r.restrictionCode ?? '—'}</td></tr>)}
           </tbody>
         </table>
+        {rulePager}
       </div>
     </>
   );

@@ -2,6 +2,7 @@
 
 import { useState } from 'react';
 import { Icon } from '@/components/Icons';
+import { usePagination } from '@/components/Pagination';
 import { Badge, ErrorBox, Feedback, Field, formData, useAction, useApi } from '@/components/ui';
 import { api, fmtDate } from '@/lib/api';
 import { hasRole, useAuth } from '@/lib/auth';
@@ -97,6 +98,8 @@ export default function PenaltiesPage() {
   const selected = offenceCode && catalogue ? catalogue.offences[offenceCode] : undefined;
   const threshold = catalogue?.threshold ?? 30;
   const windowMonths = catalogue?.windowMonths ?? 24;
+  const { rows: historyRows, pager: historyPager } = usePagination(history?.records, { label: 'offences' });
+  const { rows: recentRows, pager: recentPager } = usePagination(recent.data, { label: 'offences' });
 
   const loadHistory = (ref: string) => {
     const key = ref.trim();
@@ -309,7 +312,7 @@ export default function PenaltiesPage() {
                       <tr><th>Date</th><th>Code</th><th>Offence</th><th>Points</th><th>Serious</th><th>Place</th><th>Plate</th><th>Source</th></tr>
                     </thead>
                     <tbody>
-                      {history.records.map((r) => (
+                      {historyRows.map((r) => (
                         <tr key={r.id}>
                           <td>{fmtDate(r.at)}</td>
                           <td className="mono">{r.offenceCode}</td>
@@ -324,6 +327,7 @@ export default function PenaltiesPage() {
                     </tbody>
                   </table>
                 )}
+                {historyPager}
               </div>
             </>
           )}
@@ -347,7 +351,7 @@ export default function PenaltiesPage() {
                   <tr><th>Date</th><th>Driver</th><th>Offence</th><th>Points</th><th>Serious</th><th>Place</th><th>Source</th></tr>
                 </thead>
                 <tbody>
-                  {recent.data.map((r) => (
+                  {recentRows.map((r) => (
                     <tr key={r.id}>
                       <td>{fmtDate(r.at)}</td>
                       <td>
@@ -377,6 +381,7 @@ export default function PenaltiesPage() {
                   ))}
                 </tbody>
               </table>
+              {recentPager}
             </div>
           )}
         </div>
@@ -393,13 +398,15 @@ export default function PenaltiesPage() {
 }
 
 function OffenceTable({ offences }: { offences: [string, Offence][] }) {
+  const { rows, pager } = usePagination(offences, { label: 'offences' });
   return (
+    <>
     <table>
       <thead>
         <tr><th>Code</th><th>Offence</th><th>Points</th><th>Serious</th></tr>
       </thead>
       <tbody>
-        {offences.map(([code, o]) => (
+        {rows.map(([code, o]) => (
           <tr key={code}>
             <td className="mono">{code}</td>
             <td>{o.description}</td>
@@ -409,5 +416,7 @@ function OffenceTable({ offences }: { offences: [string, Offence][] }) {
         ))}
       </tbody>
     </table>
+    {pager}
+    </>
   );
 }

@@ -1,8 +1,9 @@
 import { Controller, Get, Injectable, Module, Query } from '@nestjs/common';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
-import { ComplaintStatus, GrantStatus, Prisma, Role, TintPermitType, TintStatus } from '@prisma/client';
+import { ComplaintStatus, GrantStatus, LicenceStatus, Prisma, Role, TintPermitType, TintStatus } from '@prisma/client';
 import { UNUSUAL_VOLUME_THRESHOLD } from '@dms/shared';
-import { AuthUser, CurrentUser, Roles } from '../common/auth';
+import { Throttle } from '@nestjs/throttler';
+import { AuthUser, CurrentUser, Public, Roles } from '../common/auth';
 import { PrismaService } from '../prisma/prisma.service';
 
 const toMap = <T extends Record<string, unknown>>(rows: T[], key: keyof T) =>
@@ -251,5 +252,31 @@ export class ReportsController {
   }
 }
 
-@Module({ controllers: [ReportsController], providers: [ReportsService] })
+/**
+ * Headline figures for the public landing page. Aggregate counts only (no personal data), cached
+ * for five minutes so the public page cannot be used to load the database.
+ */
+@ApiTags('public')
+@Public()
+@Controller('public')
+export class PublicStatsController {
+  private cache: { at: number; value: { registeredDrivers: number; activeLicences: number; activeTintPermits: number; generatedAt: string } } | null = null;
+  constructor(private readonly prisma: PrismaService) {}
+
+  @Throttle({ default: { limit: 60, ttl: 60_000 } })
+  @Get('stats')
+  async stats() {
+    if (this.cache && Date.now() - this.cache.at < 5 * 60_000) return this.cache.value;
+    const [registeredDrivers, activeLicences, activeTintPermits] = await Promise.all([
+      this.prisma.driver.count({ where: { mergedIntoId: null } }),
+      this.prisma.licence.count({ where: { status: LicenceStatus.ACTIVE } }),
+      this.prisma.tintPermit.count({ where: { status: TintStatus.ACTIVE } }),
+    ]);
+    const value = { registeredDrivers, activeLicences, activeTintPermits, generatedAt: new Date().toISOString() };
+    this.cache = { at: Date.now(), value };
+    return value;
+  }
+}
+
+@Module({ controllers: [ReportsController, PublicStatsController], providers: [ReportsService] })
 export class ReportsModule {}

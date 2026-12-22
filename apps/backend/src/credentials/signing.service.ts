@@ -143,13 +143,16 @@ export class SigningService {
     }
   }
 
-  issueToken(kind: CredentialPayload['k'], reference: string, expiresAt: Date): string {
+  issueToken(kind: CredentialPayload['k'], reference: string, expiresAt: Date, extra?: Pick<CredentialPayload, 'n' | 'na' | 'c'>): string {
     const payload: CredentialPayload = {
       k: kind,
       r: reference,
       iat: Math.floor(Date.now() / 1000),
       exp: Math.floor(expiresAt.getTime() / 1000),
       kid: this.keyId,
+      ...(extra?.n ? { n: extra.n } : {}),
+      ...(extra?.na ? { na: extra.na } : {}),
+      ...(extra?.c?.length ? { c: extra.c } : {}),
     };
     const body = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
     return `${body}.${this.signData(body)}`;

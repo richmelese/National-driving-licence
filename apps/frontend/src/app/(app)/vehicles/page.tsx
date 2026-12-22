@@ -3,6 +3,7 @@
 import { REGIONS } from '@dms/shared';
 import { useEffect, useState } from 'react';
 import { Icon } from '@/components/Icons';
+import { usePagination } from '@/components/Pagination';
 import { Badge, ErrorBox, Feedback, Field, formData, useAction, useApi } from '@/components/ui';
 import { api, fmtDate } from '@/lib/api';
 import { hasRole, useAuth } from '@/lib/auth';
@@ -220,6 +221,7 @@ export default function VehiclesPage() {
   const list = useApi<Vehicle[]>(`/vehicles${query ? `?q=${encodeURIComponent(query)}` : ''}`);
   const act = useAction();
   const canRegister = hasRole(user, 'INSPECTION_STATION');
+  const { rows, pager } = usePagination(list.data, { label: 'vehicles' });
 
   useEffect(() => {
     const t = setTimeout(() => setQuery(q.trim()), 350);
@@ -318,7 +320,7 @@ export default function VehiclesPage() {
               <tr><th>Plate</th><th>Use</th><th>Owner</th><th>Region</th><th>ቦሎ valid until</th><th>Tint</th><th></th></tr>
             </thead>
             <tbody>
-              {list.data.map((v) => (
+              {rows.map((v) => (
                 <tr key={v.id} style={{ cursor: 'pointer', background: selected === v.plateNumber ? 'var(--brand-50)' : undefined }} onClick={() => setSelected(v.plateNumber)}>
                   <td className="mono"><strong>{v.plateNumber}</strong></td>
                   <td><Badge value={v.use} /></td>
@@ -332,6 +334,7 @@ export default function VehiclesPage() {
             </tbody>
           </table>
         )}
+        {pager}
       </div>
 
       {selected && <VehicleDetail key={selected} plate={selected} onChanged={list.reload} />}

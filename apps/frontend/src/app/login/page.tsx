@@ -3,7 +3,13 @@
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useEffect, useState } from 'react';
-import { Icon, IconName, Logo } from '@/components/Icons';
+import { DemoAccounts } from '@/components/DemoAccounts';
+import { Icon, IconName } from '@/components/Icons';
+import { IdCardSvg } from '@/components/landing/IdCardSvg';
+import { EMBLEM } from '@/components/landing/LandingHeader';
+import { poppins } from '@/components/landing/font';
+import { useLandingT } from '@/components/landing/landing-i18n';
+import '@/components/landing/landing.css';
 import { ErrorBox, formData, useAction } from '@/components/ui';
 import { useAuth } from '@/lib/auth';
 import { useI18n } from '@/lib/i18n';
@@ -25,6 +31,8 @@ export default function LoginPage() {
   const [mode, setMode] = useState<Mode>('staff');
   const [sentTo, setSentTo] = useState('');
   const [expired, setExpired] = useState<string | null>(null);
+  const [showPw, setShowPw] = useState(false);
+  const lt = useLandingT();
 
   // Reason the previous session ended (idle timeout, disabled account), set by lib/api.ts on 401.
   useEffect(() => {
@@ -34,26 +42,48 @@ export default function LoginPage() {
   const done = () => router.replace(mode === 'officer' ? '/police' : '/dashboard');
 
   return (
-    <div className="auth">
+    <div className={`auth auth-fancy ${poppins.variable}`}>
       <section className="auth-art">
         <div className="grid-bg" />
-        <div className="top">
-          <div className="logo-mark">
-            <Logo size={24} />
-          </div>
-          <div>
-            <strong style={{ display: 'block' }}>{t('ministry')}</strong>
-            <span style={{ opacity: 0.65, fontSize: 13 }}>Federal Democratic Republic of Ethiopia</span>
-          </div>
+        <div className="auth-flag" aria-hidden>
+          <span /><span /><span />
         </div>
-        <div>
-          <h1>{t('appName')}</h1>
-          <p className="lead">One national platform for driver licensing and vehicle window tint permits — secure, auditable and verifiable anywhere.</p>
+        <div className="top">
+          <Link href="/" className="auth-brand">
+            <span className="auth-emblem">
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img src={EMBLEM} alt="Emblem of Ethiopia" />
+            </span>
+            <span>
+              <strong>{t('ministry')}</strong>
+              <small>Federal Democratic Republic of Ethiopia</small>
+            </span>
+          </Link>
+        </div>
+
+        <div className="auth-hero">
+          <span className="auth-badge">
+            <span className="dot" /> {lt('hero.badge')}
+          </span>
+          <h1>
+            {lt('hero.title1')}
+            <br />
+            <span className="gold">{lt('hero.title2')}</span>
+          </h1>
+          <div className="auth-rule" />
+          <p className="lead">{lt('hero.tagline')}</p>
+
+          <div className="auth-card-wrap" aria-hidden>
+            <div className="idcard-float">
+              <IdCardSvg idPrefix="login-card" />
+            </div>
+          </div>
+
           <div className="feature-list">
             {FEATURES.map((f) => (
               <div className="feature" key={f.title}>
                 <div className="f-ico">
-                  <Icon name={f.icon} size={19} />
+                  <Icon name={f.icon} size={18} />
                 </div>
                 <div>
                   <strong>{f.title}</strong>
@@ -63,11 +93,24 @@ export default function LoginPage() {
             ))}
           </div>
         </div>
+
         <div className="foot">© {new Date().getFullYear()} {t('ministry')} · Authorised use only</div>
+        <svg className="auth-ribbons" viewBox="0 0 800 70" preserveAspectRatio="none" aria-hidden>
+          <path d="M0 28 C 160 56, 300 66, 470 70 L0 70Z" fill="#078930" />
+          <path d="M0 44 C 150 62, 270 68, 400 70 L0 70Z" fill="#fcdd09" />
+          <path d="M0 58 C 120 68, 220 70, 320 70 L0 70Z" fill="#da121a" />
+        </svg>
       </section>
 
       <section className="auth-form">
-        <div className="box">
+        <Link href="/" className="auth-back">
+          <Icon name="arrow" size={15} style={{ transform: 'rotate(180deg)' }} /> Back to home
+        </Link>
+        <div className="box auth-box">
+          <div className="auth-box-emblem" aria-hidden>
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img src={EMBLEM} alt="" />
+          </div>
           <h2>{mode === 'officer' ? 'Police app sign-in' : 'Welcome back'}</h2>
           <p className="sub">{mode === 'officer' ? 'Traffic police: sign in with your officer ID and 6-digit PIN.' : `${t('login')} to continue to your workspace.`}</p>
           {expired && (
@@ -103,7 +146,10 @@ export default function LoginPage() {
                 <label htmlFor="password">{t('password')}</label>
                 <div className="input-icon">
                   <Icon name="lock" size={17} />
-                  <input id="password" name="password" type="password" autoComplete="current-password" placeholder="••••••••" required />
+                  <input id="password" name="password" type={showPw ? 'text' : 'password'} autoComplete="current-password" placeholder="••••••••" required />
+                  <button type="button" className="pw-toggle" onClick={() => setShowPw((v) => !v)} aria-label={showPw ? 'Hide password' : 'Show password'} aria-pressed={showPw}>
+                    {showPw ? 'Hide' : 'Show'}
+                  </button>
                 </div>
               </div>
               <button className="btn-block" disabled={busy} style={{ marginTop: 8 }}>
@@ -173,6 +219,8 @@ export default function LoginPage() {
             </form>
           )}
 
+          {mode !== 'otp' && <DemoAccounts onPick={() => setMode('staff')} />}
+
           <div className="divider">or</div>
           {mode === 'officer' ? (
             <button type="button" className="link-card" style={{ width: '100%' }} onClick={() => setMode('staff')}>
@@ -207,6 +255,9 @@ export default function LoginPage() {
             </div>
             <Icon name="chevron" size={16} />
           </Link>
+          <p className="auth-secure">
+            <Icon name="lock" size={13} /> Secured connection · every sign-in is recorded in the audit trail
+          </p>
         </div>
       </section>
     </div>

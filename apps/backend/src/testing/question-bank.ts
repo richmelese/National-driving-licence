@@ -18,9 +18,12 @@ import {
   MinLength,
   ValidateNested,
 } from 'class-validator';
+import { AuditService } from '../common/audit';
 import { AuthUser, CurrentUser, Roles } from '../common/auth';
+import { AppException } from '../common/errors';
 import { PrismaService } from '../prisma/prisma.service';
 import { countsFromPercentages, nextCode, withPercentages } from './exam-rules';
+import { paged, pageParams } from '../common/paging';
 import { QuestionTopicsService } from './question-topics';
 import {
   blueprintCoverage,
@@ -93,6 +96,10 @@ class RetireDto {
   @IsString() @MinLength(5) @MaxLength(500) reason!: string;
 }
 
+class SuspendDto {
+  @IsOptional() @IsString() @MaxLength(500) reason?: string;
+}
+
 class BlueprintTopicDto {
   @IsString() @Matches(TOPIC) topic!: string;
   /** Number of questions; omit when giving percentages with totalQuestions. */
@@ -123,6 +130,7 @@ export class QuestionBankService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly topicsSvc: QuestionTopicsService,
+    private readonly audit: AuditService,
   ) {}
 
   private async get(id: string) {
@@ -135,17 +143,43 @@ export class QuestionBankService {
     return { ...q, missingLanguages: missingLanguages(q), correctRate: q.timesShown ? Math.round((q.timesCorrect / q.timesShown) * 100) : null };
   }
 
-  async list(f: { category?: string; status?: string; topic?: string; q?: string; mine?: string }, actor: AuthUser) {
+  /**
+   * Question list. q searches the code, the English text, the Amharic text and every translation.
+   * With paged=1 (page, limit): { items, total, page, limit, totalPages }; otherwise the plain array.
+   */
+  async list(f: { category?: string; status?: string; topic?: string; q?: string; mine?: string; page?: string; limit?: string; paged?: string }, actor: AuthUser) {
     const where: Prisma.QuestionWhereInput = {};
     const and: Prisma.QuestionWhereInput[] = [];
     if (f.category) and.push({ OR: [{ category: f.category }, { category: null }] });
     if (f.status && f.status in QuestionStatus) where.status = f.status as QuestionStatus;
     if (f.topic) where.topic = f.topic;
-    if (f.q) and.push({ OR: [{ text: { contains: f.q, mode: 'insensitive' } }, { code: { contains: f.q, mode: 'insensitive' } }] });
+    const term = f.q?.trim();
+    if (term) {
+      // Translations are JSON: matched on their text form (Afaan Oromo, Tigrinya, Af Soomaali, Afaraf, Amharic).
+      const inTranslations = await this.prisma.$queryRaw<{ id: string }[]>`SELECT id FROM "Question" WHERE translations::text ILIKE ${'%' + term.replace(/[\\%_]/g, (c) => '\\' + c) + '%'} LIMIT 1000`;
+      and.push({
+        OR: [
+          { text: { contains: term, mode: 'insensitive' } },
+          { code: { contains: term, mode: 'insensitive' } },
+          { textAm: { contains: term, mode: 'insensitive' } },
+          ...(inTranslations.length ? [{ id: { in: inTranslations.map((r) => r.id) } }] : []),
+        ],
+      });
+    }
     if (and.length) where.AND = and;
     if (f.mine === '1') where.authorId = actor.id;
-    const qs = await this.prisma.question.findMany({ where, orderBy: [{ updatedAt: 'desc' }], take: 1000 });
-    return qs.map((q) => this.view(q));
+    if (f.paged !== '1') {
+      const qs = await this.prisma.question.findMany({ where, orderBy: [{ updatedAt: 'desc' }], take: 1000 });
+      return qs.map((q) => this.view(q));
+    }
+    const { page, limit, skip } = pageParams(f.page, f.limit);
+    const [qs, total] = await Promise.all([this.prisma.question.findMany({ where, orderBy: [{ updatedAt: 'desc' }, { id: 'asc' }], skip, take: limit }), this.prisma.question.count({ where })]);
+    return paged(
+      qs.map((q) => this.view(q)),
+      total,
+      page,
+      limit,
+    );
   }
 
   /** Topic records with question counts per status (compatible shape: { topic, byStatus }). */
@@ -312,14 +346,33 @@ export class QuestionBankService {
     const q = await this.get(id);
     if (q.status === QuestionStatus.RETIRED) throw new BadRequestException('The question is already retired');
     const r = await this.prisma.question.update({ where: { id }, data: { status: QuestionStatus.RETIRED, active: false, retiredReason: dto.reason.trim(), reviewerId: q.reviewerId ?? actor.id } });
-    const affected = await this.prisma.testBlueprint.findMany({ where: q.category ? { category: q.category } : undefined });
+    return { ...this.view(r), blueprintShortfalls: await this.shortfalls(q.category) };
+  }
+
+  /** Blueprints (of the question's category, or all for a question valid in every category) the approved live pool no longer fills. */
+  private async shortfalls(category: string | null) {
+    const affected = await this.prisma.testBlueprint.findMany({ where: category ? { category } : undefined });
     const shortfalls: { category: string; topic: string; approved: number; required: number }[] = [];
     for (const bp of affected) {
       for (const c of await blueprintCoverage(this.prisma, bp.category, blueprintTopics(bp.topics))) {
         if (!c.satisfied) shortfalls.push({ category: bp.category, topic: c.topic, approved: c.approved, required: c.required });
       }
     }
-    return { ...this.view(r), blueprintShortfalls: shortfalls };
+    return shortfalls;
+  }
+
+  /**
+   * Temporarily takes an approved question out of the live pool (suspected leak, under investigation)
+   * without retiring it; reinstate puts it back. Reports the blueprints left short, like retire.
+   */
+  async setSuspended(id: string, suspend: boolean, dto: SuspendDto, actor: AuthUser) {
+    const q = await this.get(id);
+    if (q.status !== QuestionStatus.APPROVED) throw new BadRequestException(`Only approved questions can be ${suspend ? 'suspended' : 'reinstated'} (this one is ${q.status.replace('_', ' ').toLowerCase()})`);
+    if (suspend && !q.active) throw new BadRequestException('The question is already suspended');
+    if (!suspend && q.active) throw new BadRequestException('The question is not suspended');
+    const r = await this.prisma.question.update({ where: { id }, data: { active: !suspend } });
+    await this.audit.log({ actor, action: suspend ? 'QUESTION_SUSPENDED' : 'QUESTION_REINSTATED', entity: 'Question', entityId: id, details: { code: q.code, reason: dto.reason?.trim() || null } });
+    return { ...this.view(r), blueprintShortfalls: await this.shortfalls(q.category) };
   }
 
   /** Deletes a draft that never went live. */
@@ -369,7 +422,7 @@ export class QuestionBankService {
   }
 
   async blueprint(category: string) {
-    if (!(LICENCE_CATEGORIES as readonly string[]).includes(category)) throw new BadRequestException('Unknown category');
+    if (!(LICENCE_CATEGORIES as readonly string[]).includes(category)) throw AppException.badRequest('EXAM_CATEGORY_NOT_FOUND', 'Unknown category', { category });
     const bp = await this.prisma.testBlueprint.findUnique({ where: { category } });
     if (!bp) return { category, topics: [], timeMinutes: DEFAULT_TEST_MINUTES, passMark: WRITTEN_TEST_PASS_MARK, exists: false, coverage: [] };
     const topics = withPercentages(blueprintTopics(bp.topics));
@@ -379,7 +432,7 @@ export class QuestionBankService {
 
   /** Creates or replaces the blueprint; refused when the approved pool cannot fill it. */
   async saveBlueprint(category: string, dto: BlueprintDto, actor: AuthUser) {
-    if (!(LICENCE_CATEGORIES as readonly string[]).includes(category)) throw new BadRequestException('Unknown category');
+    if (!(LICENCE_CATEGORIES as readonly string[]).includes(category)) throw AppException.badRequest('EXAM_CATEGORY_NOT_FOUND', 'Unknown category', { category });
     if (new Set(dto.topics.map((t) => t.topic)).size !== dto.topics.length) throw new BadRequestException('Each topic may appear only once');
     for (const t of dto.topics) await this.topicsSvc.assertUsable(t.topic);
     let topics: BlueprintTopic[];
@@ -428,8 +481,8 @@ export class QuestionBankController {
 
   @Roles(...BANK_READERS)
   @Get('question-bank')
-  list(@CurrentUser() u: AuthUser, @Query('category') category?: string, @Query('status') status?: string, @Query('topic') topic?: string, @Query('q') q?: string, @Query('mine') mine?: string) {
-    return this.bank.list({ category, status, topic, q, mine }, u);
+  list(@CurrentUser() u: AuthUser, @Query() f: Record<string, string>) {
+    return this.bank.list({ category: f.category, status: f.status, topic: f.topic, q: f.q, mine: f.mine, page: f.page, limit: f.limit, paged: f.paged }, u);
   }
 
   @Roles(...BANK_READERS)
@@ -491,6 +544,18 @@ export class QuestionBankController {
   @Post('question-bank/:id/retire')
   retire(@Param('id') id: string, @Body() dto: RetireDto, @CurrentUser() u: AuthUser) {
     return this.bank.retire(id, dto, u);
+  }
+
+  @Roles(Role.QUESTION_REVIEWER)
+  @Post('question-bank/:id/suspend')
+  suspend(@Param('id') id: string, @Body() dto: SuspendDto, @CurrentUser() u: AuthUser) {
+    return this.bank.setSuspended(id, true, dto, u);
+  }
+
+  @Roles(Role.QUESTION_REVIEWER)
+  @Post('question-bank/:id/reinstate')
+  reinstate(@Param('id') id: string, @Body() dto: SuspendDto, @CurrentUser() u: AuthUser) {
+    return this.bank.setSuspended(id, false, dto, u);
   }
 
   @Roles(Role.QUESTION_AUTHOR)

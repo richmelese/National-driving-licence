@@ -4,7 +4,9 @@ import { LICENCE_CATEGORIES, LANGUAGES } from '@dms/shared';
 import Link from 'next/link';
 import { useEffect, useMemo, useState } from 'react';
 import { DriverPicker, PickedDriver } from '@/components/DriverPicker';
+import { AttemptBadge } from '@/components/ExamBadges';
 import { Icon } from '@/components/Icons';
+import { usePagination } from '@/components/Pagination';
 import { ErrorBox, Feedback, Field, useAction, useApi } from '@/components/ui';
 import { api, fmtDate } from '@/lib/api';
 import { hasRole, SessionUser, useAuth } from '@/lib/auth';
@@ -39,6 +41,7 @@ interface Booking {
   examinerId: string | null;
   writtenSessionId: string | null;
   testResultId: string | null;
+  attemptNumber?: number | null;
   driver: { id: string; ndin: string; fullName: string; faydaLast4?: string | null; dateOfBirth?: string } | null;
   examiner?: { id: string; fullName: string } | null;
   checkedInBy?: { id: string; fullName: string } | null;
@@ -119,14 +122,16 @@ function CalendarTab({ user }: { user: SessionUser | null }) {
   if (category) qs.set('category', category);
   const { data, error, loading, reload } = useApi<Session[]>(`/test-sessions?${qs.toString()}`);
 
+  const { rows: pageSessions, pager } = usePagination(data, { label: 'sessions' });
+
   const byDay = useMemo(() => {
     const m = new Map<string, Session[]>();
-    for (const s of data ?? []) {
+    for (const s of pageSessions) {
       const k = new Date(s.startsAt).toDateString();
       m.set(k, [...(m.get(k) ?? []), s]);
     }
     return [...m.entries()];
-  }, [data]);
+  }, [pageSessions]);
 
   return (
     <>
@@ -199,6 +204,7 @@ function CalendarTab({ user }: { user: SessionUser | null }) {
             </div>
           </div>
         ))}
+        {pager}
       </div>
 
       {selected && <SessionPanel key={selected} id={selected} user={user} onChanged={reload} onClose={() => setSelected(null)} />}
@@ -317,6 +323,7 @@ function SessionPanel({ id, user, onChanged, onClose }: { id: string; user: Sess
   const canBook = hasRole(user, 'LICENSING_OFFICER', 'TRAINING_INSTITUTION', 'TEST_CENTRE_MANAGER', 'APPLICANT');
   const act = useAction();
   const [sheet, setSheet] = useState<Booking | null>(null);
+  const { rows: bookingRows, pager: bookingPager } = usePagination(s?.bookings, { label: 'bookings' });
   const refresh = () => {
     reload();
     onChanged();
@@ -415,10 +422,10 @@ function SessionPanel({ id, user, onChanged, onClose }: { id: string; user: Sess
               </tr>
             </thead>
             <tbody>
-              {s.bookings.map((b) => (
+              {bookingRows.map((b) => (
                 <tr key={b.id}>
                   <td>
-                    {b.driver?.fullName}
+                    {b.driver?.fullName} <AttemptBadge attempt={b.attemptNumber} />
                     <div className="mono muted">{b.driver?.ndin}</div>
                   </td>
                   <td className="mono">{b.category}</td>
@@ -491,6 +498,7 @@ function SessionPanel({ id, user, onChanged, onClose }: { id: string; user: Sess
               ))}
             </tbody>
           </table>
+          {bookingPager}
         </div>
       )}
       {s.bookings.length === 0 && hasRole(user, 'TEST_CENTRE_MANAGER', 'INVIGILATOR', 'EXAMINER') && <div className="empty">No bookings yet.</div>}
@@ -816,6 +824,7 @@ function PracticalTab() {
   const { data, error, loading, reload } = useApi<Assignment[]>(`/test-bookings/assigned${all ? '?all=1' : ''}`);
   const [recording, setRecording] = useState<Assignment | null>(null);
   const [recorded, setRecorded] = useState<{ booking: Assignment; result: SheetResult } | null>(null);
+  const { rows, pager } = usePagination(data, { label: 'assignments' });
   return (
     <>
       {recorded && <GradingSheetCard result={recorded.result} candidate={recorded.booking} onClose={() => setRecorded(null)} />}
@@ -858,11 +867,11 @@ function PracticalTab() {
               </tr>
             </thead>
             <tbody>
-              {data.map((b) => (
+              {rows.map((b) => (
                 <tr key={b.id}>
                   <td>{fmtDateTime(b.session.startsAt)}</td>
                   <td>
-                    {b.driver?.fullName}
+                    {b.driver?.fullName} <AttemptBadge attempt={b.attemptNumber} />
                     <div className="mono muted">{b.driver?.ndin}</div>
                   </td>
                   <td className="mono">{b.category}</td>
@@ -885,6 +894,7 @@ function PracticalTab() {
             </tbody>
           </table>
         )}
+        {pager}
       </div>
     </>
   );
@@ -894,6 +904,7 @@ function PracticalTab() {
 
 function ExaminersTab() {
   const { data, error, loading, reload } = useApi<Examiner[]>('/test-centre/examiners');
+  const { rows, pager } = usePagination(data, { label: 'examiners' });
   return (
     <div className="card">
       <div className="card-head">
@@ -923,7 +934,7 @@ function ExaminersTab() {
             </tr>
           </thead>
           <tbody>
-            {data.map((e) => (
+            {rows.map((e) => (
               <tr key={e.id}>
                 <td>
                   {e.fullName}
@@ -939,6 +950,7 @@ function ExaminersTab() {
           </tbody>
         </table>
       )}
+      {pager}
     </div>
   );
 }
@@ -958,6 +970,8 @@ function ReportsTab() {
   const [from, setFrom] = useState(() => fmtDate(new Date(Date.now() - 90 * 864e5).toISOString()));
   const [to, setTo] = useState(() => fmtDate(new Date(Date.now() + 30 * 864e5).toISOString()));
   const { data: r, error, loading } = useApi<Report>(`/test-centre/reports?from=${from}&to=${to}T23:59:59`);
+  const centres = usePagination(r?.byCentre, { label: 'centres' });
+  const examiners = usePagination(r?.byExaminer, { label: 'staff' });
   return (
     <>
       <div className="card">
@@ -1000,7 +1014,7 @@ function ReportsTab() {
                   </tr>
                 </thead>
                 <tbody>
-                  {r.byCentre.map((c) => (
+                  {centres.rows.map((c) => (
                     <tr key={c.testCentreId}>
                       <td>
                         {c.name}
@@ -1025,6 +1039,7 @@ function ReportsTab() {
                 </tbody>
               </table>
             )}
+            {centres.pager}
           </div>
           <div className="card">
             <div className="card-head">
@@ -1046,7 +1061,7 @@ function ReportsTab() {
                   </tr>
                 </thead>
                 <tbody>
-                  {r.byExaminer.map((e) => (
+                  {examiners.rows.map((e) => (
                     <tr key={e.examinerId}>
                       <td>{e.name}</td>
                       <td>{e.role.replaceAll('_', ' ')}</td>
@@ -1061,6 +1076,7 @@ function ReportsTab() {
                 </tbody>
               </table>
             )}
+            {examiners.pager}
           </div>
         </>
       )}

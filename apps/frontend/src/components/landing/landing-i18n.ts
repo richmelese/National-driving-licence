@@ -14,6 +14,7 @@ const en = {
   'top.country': 'Federal Democratic Republic of Ethiopia',
   'top.motto': 'Safe roads · Trusted credentials',
   'top.contact': 'Contact Us',
+  'top.help': 'Help & Support',
   'top.language': 'Language',
 
   'nav.home': 'Home',
@@ -46,7 +47,10 @@ const en = {
   'services.staffBody': 'Role-based access for licensing offices, test centres, health facilities, tint installers and traffic police. Applicants sign in to track their services.',
   'services.loginToPortal': 'Login to Portal',
 
-  'impact.title': 'At a Glance',
+  'impact.title': 'Our Impact',
+  'impact.drivers': 'Registered Drivers',
+  'impact.licences': 'Active Licences',
+  'impact.secure': 'Secure Verification',
   'impact.languagesValue': '6',
   'impact.languages': 'Languages',
   'impact.verifyValue': '24/7',
@@ -88,6 +92,7 @@ const am: Partial<Record<LandingKey, string>> = {
   'top.country': 'የኢትዮጵያ ፌዴራላዊ ዴሞክራሲያዊ ሪፐብሊክ',
   'top.motto': 'ደኅንነቱ የተጠበቀ መንገድ · የታመነ ፈቃድ',
   'top.contact': 'ያግኙን',
+  'top.help': 'እገዛ እና ድጋፍ',
   'top.language': 'ቋንቋ',
 
   'nav.home': 'መነሻ',
@@ -120,7 +125,10 @@ const am: Partial<Record<LandingKey, string>> = {
   'services.staffBody': 'ለፈቃድ ጽሕፈት ቤቶች፣ ለፈተና ማዕከላት፣ ለጤና ተቋማት፣ ለመስታወት መከለያ ገጣሚዎችና ለትራፊክ ፖሊስ በሚና ላይ የተመሠረተ መዳረሻ። አመልካቾች አገልግሎታቸውን ለመከታተል ይግቡ።',
   'services.loginToPortal': 'ወደ መግቢያው ግባ',
 
-  'impact.title': 'በጨረፍታ',
+  'impact.title': 'የእኛ ተጽዕኖ',
+  'impact.drivers': 'የተመዘገቡ አሽከርካሪዎች',
+  'impact.licences': 'ንቁ መንጃ ፈቃዶች',
+  'impact.secure': 'ደኅንነቱ የተጠበቀ ማረጋገጫ',
   'impact.languages': 'ቋንቋዎች',
   'impact.verify': 'የQR ማረጋገጫ',
   'impact.faydaValue': 'ፋይዳ',

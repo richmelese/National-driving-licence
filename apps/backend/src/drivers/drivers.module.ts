@@ -11,15 +11,20 @@ import {
   Patch,
   Post,
   Query,
+  Res,
+  StreamableFile,
 } from '@nestjs/common';
+import type { Response } from 'express';
 import { JwtService } from '@nestjs/jwt';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { Throttle } from '@nestjs/throttler';
 import { IdentityVerification, Role, Sex } from '@prisma/client';
-import { IsDateString, IsEnum, IsIn, IsOptional, IsString, Length, Matches, MinLength } from 'class-validator';
+import { IsDateString, IsEnum, IsIn, IsOptional, IsString, Length, Matches, MaxLength, MinLength } from 'class-validator';
 import { EDUCATION_LEVELS } from '@dms/shared';
 import { AuditService } from '../common/audit';
-import { AuthUser, CurrentUser, Roles } from '../common/auth';
+import { AuthUser, CurrentUser, Roles, userHas } from '../common/auth';
+import { sniffImage, StorageKind, StorageService } from '../common/storage.service';
+import { LICENCE_READERS } from '../licences/licence-access';
 import { DataCryptoService } from '../common/data-crypto.service';
 import { NumberingService } from '../common/numbering.service';
 import { FaydaKyc, FaydaService } from '../integrations/integrations.module';
@@ -62,9 +67,19 @@ export class UpdateDriverDto {
   @IsOptional() @IsString() phone?: string;
   @IsOptional() @IsString() region?: string;
   @IsOptional() @IsIn(EDUCATION_LEVELS) educationLevel?: string;
+  /** Optional on the card (e.g. "O+"); empty string clears it. */
+  @IsOptional() @Matches(/^((A|B|AB|O)[+-])?$/, { message: 'Blood group: A+, A-, B+, B-, AB+, AB-, O+ or O-' }) bloodGroup?: string;
   /** Required to change name or date of birth of a Fayda-verified identity. */
   @IsOptional() @IsString() faydaNumber?: string;
 }
+
+export class DriverImageDto {
+  /** data:image/jpeg;base64,… or data:image/png;base64,… (≤ 600 KB decoded). Signatures: PNG only. */
+  @IsString() @MaxLength(900_000) image!: string;
+}
+
+/** Largest accepted photo or signature, after base64 decoding. */
+export const MAX_IMAGE_BYTES = 600 * 1024;
 
 export class MergeDriversDto {
   /** The record that remains. */
@@ -72,6 +87,14 @@ export class MergeDriversDto {
   /** The duplicate whose history moves to the primary record. */
   @IsString() duplicateId!: string;
   @IsString() @MinLength(10) reason!: string;
+}
+
+/** photoRef / signatureRef are read only to answer hasPhoto / hasSignature; the paths never leave the server. */
+const IMAGE_REFS = { photoRef: true, signatureRef: true } as const;
+
+function withImageFlags<T extends { photoRef?: string | null; signatureRef?: string | null }>(d: T) {
+  const { photoRef, signatureRef, ...rest } = d;
+  return { ...rest, hasPhoto: !!photoRef, hasSignature: !!signatureRef };
 }
 
 const DRIVER_SUMMARY = {
@@ -97,7 +120,45 @@ export class DriversService {
     private readonly fayda: FaydaService,
     private readonly audit: AuditService,
     private readonly jwt: JwtService,
+    private readonly storage: StorageService,
   ) {}
+
+  /** Replaces the photo or signature after a picture is taken at the counter (§5.3). */
+  async uploadImage(id: string, kind: StorageKind, dto: DriverImageDto, actor: AuthUser) {
+    const m = /^data:image\/(jpeg|png);base64,([A-Za-z0-9+/=\s]+)$/.exec(dto.image.trim());
+    if (!m) throw new BadRequestException('image must be a data:image/jpeg or data:image/png base64 URI');
+    const bytes = Buffer.from(m[2].replace(/\s/g, ''), 'base64');
+    if (!bytes.length) throw new BadRequestException('The image is empty');
+    if (bytes.length > MAX_IMAGE_BYTES) throw new BadRequestException(`The image is ${Math.ceil(bytes.length / 1024)} KB; the limit is 600 KB`);
+    const type = sniffImage(bytes);
+    if (!type || (kind === 'signature' && type !== 'png') || (type === 'png') !== (m[1] === 'png')) {
+      throw new BadRequestException(kind === 'signature' ? 'The signature must be a PNG image' : 'The photo must be a JPEG or PNG image');
+    }
+    const d = await this.prisma.driver.findUnique({ where: { id }, select: { id: true, mergedIntoId: true, photoRef: true, signatureRef: true } });
+    if (!d) throw new NotFoundException('Driver not found');
+    if (d.mergedIntoId) throw new BadRequestException('This record was merged and is read-only');
+    const stored = await this.storage.putImage(kind, bytes, type);
+    const capturedAt = new Date();
+    const previous = kind === 'photo' ? d.photoRef : d.signatureRef;
+    await this.prisma.driver.update({ where: { id }, data: kind === 'photo' ? { photoRef: stored.ref, photoCapturedAt: capturedAt } : { signatureRef: stored.ref, signatureCapturedAt: capturedAt } });
+    void this.audit.log({ actor, action: kind === 'photo' ? 'DRIVER_PHOTO_CAPTURED' : 'DRIVER_SIGNATURE_CAPTURED', entity: 'Driver', entityId: id, details: { bytes: bytes.length, type, replaced: !!previous } });
+    // Printed cards embed their own copy; the earlier file is no longer needed.
+    if (previous) await this.storage.remove(previous);
+    return kind === 'photo' ? { photoRef: stored.ref, capturedAt } : { signatureRef: stored.ref, capturedAt };
+  }
+
+  /** Image bytes for licence staff and for the holder themself. */
+  async image(id: string, kind: StorageKind, actor: AuthUser) {
+    const d = await this.prisma.driver.findFirst({ where: { OR: [{ id }, { ndin: id.toUpperCase() }] }, select: { id: true, photoRef: true, signatureRef: true } });
+    if (!d) throw new NotFoundException('Driver not found');
+    if (!userHas(actor, ...LICENCE_READERS)) {
+      const me = await this.prisma.user.findUnique({ where: { id: actor.id }, select: { driverId: true } });
+      if (!me?.driverId || me.driverId !== d.id) throw new NotFoundException('Driver not found');
+    }
+    const ref = kind === 'photo' ? d.photoRef : d.signatureRef;
+    if (!ref) throw new NotFoundException(kind === 'photo' ? 'No photo captured' : 'No signature captured');
+    return this.storage.read(ref);
+  }
 
   /** Fayda eKYC step 1: a one-time code goes to the phone registered with the ID. */
   async faydaOtp(dto: FaydaOtpDto) {
@@ -245,7 +306,7 @@ export class DriversService {
     return { ...driver, possibleDuplicates };
   }
 
-  search(q: string) {
+  search(q: string, skip = 0, take = 50, paged = false) {
     const term = q.trim();
     const or: object[] = [
       { ndin: term.toUpperCase() },
@@ -253,21 +314,29 @@ export class DriversService {
       { licence: { licenceNumber: term.toUpperCase() } },
     ];
     if (/^\d{12}$|^\d{16}$/.test(term.replace(/\D/g, ''))) or.push({ faydaRefHash: this.crypto.hashFayda(term) });
-    return this.prisma.driver.findMany({
-      where: { OR: or, mergedIntoId: null },
-      select: { ...DRIVER_SUMMARY, licence: { select: { licenceNumber: true, status: true } } },
-      take: 50,
-    });
-  }
-
-  list(skip = 0, take = 50) {
-    return this.prisma.driver.findMany({
-      where: { mergedIntoId: null },
-      select: { ...DRIVER_SUMMARY, licence: { select: { licenceNumber: true, status: true } } },
+    const where = { OR: or, mergedIntoId: null };
+    const find = this.prisma.driver.findMany({
+      where,
+      select: { ...DRIVER_SUMMARY, ...IMAGE_REFS, licence: { select: { licenceNumber: true, status: true } } },
       orderBy: { createdAt: 'desc' },
       skip,
       take: Math.min(take, 200),
-    });
+    }).then((rows) => rows.map(withImageFlags));
+    if (!paged) return find;
+    return Promise.all([find, this.prisma.driver.count({ where })]).then(([items, total]) => ({ items, total }));
+  }
+
+  list(skip = 0, take = 50, paged = false) {
+    const where = { mergedIntoId: null };
+    const find = this.prisma.driver.findMany({
+      where,
+      select: { ...DRIVER_SUMMARY, ...IMAGE_REFS, licence: { select: { licenceNumber: true, status: true } } },
+      orderBy: { createdAt: 'desc' },
+      skip,
+      take: Math.min(take, 200),
+    }).then((rows) => rows.map(withImageFlags));
+    if (!paged) return find;
+    return Promise.all([find, this.prisma.driver.count({ where })]).then(([items, total]) => ({ items, total }));
   }
 
   async get(id: string) {
@@ -275,6 +344,10 @@ export class DriversService {
       where: { OR: [{ id }, { ndin: id.toUpperCase() }] },
       select: {
         ...DRIVER_SUMMARY,
+        ...IMAGE_REFS,
+        photoCapturedAt: true,
+        signatureCapturedAt: true,
+        bloodGroup: true,
         alternatePhone: true,
         faydaKycAt: true,
         educationLevel: true,
@@ -292,7 +365,7 @@ export class DriversService {
       },
     });
     if (!d) throw new NotFoundException('Driver not found');
-    return d;
+    return withImageFlags(d);
   }
 }
 
@@ -326,8 +399,11 @@ export class DriversController {
 
   @Roles(Role.LICENSING_OFFICER, Role.REGIONAL_SCREENER, Role.MOL_REVIEWER, Role.TRAINING_INSTITUTION, Role.EXAMINER, Role.HEALTH_FACILITY, Role.TRAFFIC_POLICE, Role.LICENSING_APPROVER, Role.CARD_PRINTER, Role.LEGACY_OFFICER, Role.REGIONAL_SUPERVISOR, Role.LICENSING_SUPERVISOR, Role.TEST_CENTRE_MANAGER, Role.INVIGILATOR)
   @Get()
-  list(@Query('q') q?: string, @Query('skip') skip?: string, @Query('take') take?: string) {
-    return q ? this.drivers.search(q) : this.drivers.list(Number(skip) || 0, Number(take) || 50);
+  list(@Query('q') q?: string, @Query('skip') skip?: string, @Query('take') take?: string, @Query('paged') paged?: string) {
+    // ?paged=1 returns { items, total } for the page control; without it the plain array (older callers).
+    const s = Math.max(0, Number(skip) || 0);
+    const t = Math.max(1, Number(take) || 50);
+    return q?.trim() ? this.drivers.search(q, s, t, paged === '1') : this.drivers.list(s, t, paged === '1');
   }
 
   @Roles(Role.LICENSING_OFFICER, Role.MOL_REVIEWER)
@@ -340,6 +416,36 @@ export class DriversController {
   @Patch(':id')
   update(@Param('id') id: string, @Body() dto: UpdateDriverDto, @CurrentUser() user: AuthUser) {
     return this.drivers.update(id, dto, user);
+  }
+
+  /** Card photo taken at the counter (JPEG or PNG, ≤ 600 KB). */
+  @Roles(Role.LICENSING_OFFICER)
+  @Post(':id/photo')
+  photo(@Param('id') id: string, @Body() dto: DriverImageDto, @CurrentUser() user: AuthUser) {
+    return this.drivers.uploadImage(id, 'photo', dto, user);
+  }
+
+  /** Holder's signature captured on a signature pad (PNG, ≤ 600 KB). */
+  @Roles(Role.LICENSING_OFFICER)
+  @Post(':id/signature')
+  signature(@Param('id') id: string, @Body() dto: DriverImageDto, @CurrentUser() user: AuthUser) {
+    return this.drivers.uploadImage(id, 'signature', dto, user);
+  }
+
+  @Roles(...LICENCE_READERS, Role.APPLICANT)
+  @Get(':id/photo')
+  async getPhoto(@Param('id') id: string, @CurrentUser() user: AuthUser, @Res({ passthrough: true }) res: Response) {
+    const img = await this.drivers.image(id, 'photo', user);
+    res.set({ 'Content-Type': img.mime, 'Cache-Control': 'private, no-store' });
+    return new StreamableFile(img.bytes);
+  }
+
+  @Roles(...LICENCE_READERS, Role.APPLICANT)
+  @Get(':id/signature')
+  async getSignature(@Param('id') id: string, @CurrentUser() user: AuthUser, @Res({ passthrough: true }) res: Response) {
+    const img = await this.drivers.image(id, 'signature', user);
+    res.set({ 'Content-Type': img.mime, 'Cache-Control': 'private, no-store' });
+    return new StreamableFile(img.bytes);
   }
 
   @Roles(Role.LICENSING_OFFICER, Role.REGIONAL_SCREENER, Role.MOL_REVIEWER, Role.LEAD_EXECUTIVE, Role.TRAINING_INSTITUTION, Role.EXAMINER, Role.HEALTH_FACILITY, Role.LICENSING_APPROVER, Role.CARD_PRINTER, Role.LEGACY_OFFICER, Role.REGIONAL_SUPERVISOR, Role.LICENSING_SUPERVISOR, Role.TEST_CENTRE_MANAGER, Role.INVIGILATOR)

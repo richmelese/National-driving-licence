@@ -4,6 +4,7 @@ import { CATEGORY_DEFINITIONS, EDUCATION_LABELS, EducationLevel, LICENCE_CATEGOR
 import Link from 'next/link';
 import { useState } from 'react';
 import { DriverPicker, PickedDriver } from '@/components/DriverPicker';
+import { usePagination } from '@/components/Pagination';
 import { TrainingStatusBar } from '@/components/TrainingStatus';
 import { ErrorBox, Feedback, Field, formData, useAction, useApi } from '@/components/ui';
 import { api, fmtDate } from '@/lib/api';
@@ -54,6 +55,7 @@ export default function TrainingPage() {
   // An institution sees its own trainees; other roles must look up one driver.
   const recordsPath = isInstitution ? '/licences/training' : driver ? `/licences/training?driverId=${driver.id}` : null;
   const { data: records, error: recordsError, reload: reloadRecords } = useApi<TrainingRecord[]>(user ? recordsPath : null);
+  const { rows: recordRows, pager: recordPager } = usePagination(records, { label: 'records' });
   const bump = () => {
     setRefresh((x) => x + 1);
     reloadRecords();
@@ -207,7 +209,7 @@ export default function TrainingPage() {
               </tr>
             </thead>
             <tbody>
-              {records?.map((r) => (
+              {recordRows.map((r) => (
                 <tr key={r.id}>
                   <td>
                     {r.driver ? (
@@ -239,6 +241,7 @@ export default function TrainingPage() {
             </tbody>
           </table>
         )}
+        {recordsPath && recordPager}
       </div>
     </>
   );

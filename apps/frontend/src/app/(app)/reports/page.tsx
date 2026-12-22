@@ -3,6 +3,7 @@
 import { Role } from '@dms/shared';
 import { ReactNode, useMemo, useState } from 'react';
 import { Icon, IconName } from '@/components/Icons';
+import { usePagination } from '@/components/Pagination';
 import { Badge, ErrorBox, useApi } from '@/components/ui';
 import { fmtDate } from '@/lib/api';
 import { hasRole, useAuth } from '@/lib/auth';
@@ -98,10 +99,27 @@ function Loading() {
 
 function Period({ from, to }: { from?: string; to?: string }) {
   if (!from && !to) return null;
-  return <p className="muted" style={{ marginTop: 0 }}>Reporting period: {fmtDate(from)} – {fmtDate(to)}</p>;
+  const long = (d?: string) => (d ? new Date(d).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' }) : '…');
+  return (
+    <p className="rp-showing">
+      Showing figures for <b>{long(from)}</b> to <b>{long(to)}</b>
+    </p>
+  );
 }
 
+const iso = (d: Date) => d.toISOString().slice(0, 10);
+
+const PRESETS: { key: string; label: string; range?: () => { from: string; to: string } }[] = [
+  { key: 'default', label: 'Last 3 months' },
+  { key: '30d', label: 'Last 30 days', range: () => ({ from: iso(new Date(Date.now() - 30 * 864e5)), to: iso(new Date()) }) },
+  { key: 'ytd', label: 'This year', range: () => ({ from: `${new Date().getFullYear()}-01-01`, to: iso(new Date()) }) },
+  { key: '12m', label: 'Last 12 months', range: () => ({ from: iso(new Date(Date.now() - 365 * 864e5)), to: iso(new Date()) }) },
+  { key: 'custom', label: 'Custom dates' },
+];
+
+/** Reporting-period picker: one-click presets, or custom dates. */
 function useRange() {
+  const [preset, setPreset] = useState('default');
   const [from, setFrom] = useState('');
   const [to, setTo] = useState('');
   const [applied, setApplied] = useState({ from: '', to: '' });
@@ -109,35 +127,53 @@ function useRange() {
     const p = new URLSearchParams();
     if (applied.from) p.set('from', new Date(applied.from).toISOString());
     if (applied.to) p.set('to', new Date(`${applied.to}T23:59:59`).toISOString());
-    const s = p.toString();
-    return s ? `?${s}` : '';
+    const q = p.toString();
+    return q ? `?${q}` : '';
   }, [applied]);
+  const choose = (k: string) => {
+    setPreset(k);
+    const p = PRESETS.find((x) => x.key === k);
+    if (k === 'custom') return;
+    const r = p?.range?.() ?? { from: '', to: '' };
+    setFrom(r.from);
+    setTo(r.to);
+    setApplied(r);
+  };
   const bar = (
-    <div className="card">
-      <form
-        className="row"
-        onSubmit={(e) => {
-          e.preventDefault();
-          setApplied({ from, to });
-        }}
-      >
-        <div className="field" style={{ maxWidth: 200 }}>
-          <label>From</label>
-          <input type="date" value={from} onChange={(e) => setFrom(e.target.value)} />
+    <div className="card rp-period">
+      <div className="rp-period-label">
+        <Icon name="calendar" size={18} />
+        <div>
+          <strong>Reporting period</strong>
+          <span className="muted">Choose the dates the figures below should cover</span>
         </div>
-        <div className="field" style={{ maxWidth: 200 }}>
-          <label>To</label>
-          <input type="date" value={to} onChange={(e) => setTo(e.target.value)} />
-        </div>
-        <div className="field" style={{ flex: 0 }}>
-          <button>Apply</button>
-        </div>
-        <div className="field" style={{ flex: 0 }}>
-          <button type="button" className="secondary" onClick={() => { setFrom(''); setTo(''); setApplied({ from: '', to: '' }); }}>
-            Default period
+      </div>
+      <div className="rp-presets" role="group" aria-label="Reporting period">
+        {PRESETS.map((p) => (
+          <button key={p.key} type="button" className={preset === p.key ? 'on' : ''} aria-pressed={preset === p.key} onClick={() => choose(p.key)}>
+            {p.label}
           </button>
-        </div>
-      </form>
+        ))}
+      </div>
+      {preset === 'custom' && (
+        <form
+          className="rp-custom"
+          onSubmit={(e) => {
+            e.preventDefault();
+            setApplied({ from, to });
+          }}
+        >
+          <label>
+            From
+            <input type="date" value={from} max={to || undefined} onChange={(e) => setFrom(e.target.value)} />
+          </label>
+          <label>
+            To
+            <input type="date" value={to} min={from || undefined} onChange={(e) => setTo(e.target.value)} />
+          </label>
+          <button disabled={!from && !to}>Show figures</button>
+        </form>
+      )}
     </div>
   );
   return { qs, bar };
@@ -145,7 +181,53 @@ function useRange() {
 
 // ─────────── Sections ───────────
 
-const EVENT_TYPES = ['ISSUED', 'CATEGORY_ADDED', 'RENEWED', 'REPLACED', 'SUSPENDED', 'REINSTATED', 'REVOKED', 'CONVERTED', 'EXPIRED', 'PENALTY', 'RETEST_REQUIRED', 'RETEST_CLEARED'];
+/** Licence events, grouped the way a reader thinks about them, with a plain-language meaning for each. */
+const EVENT_GROUPS: { key: string; label: string; about: string; tone: Tone; icon: IconName; events: { type: string; label: string; help: string }[] }[] = [
+  {
+    key: 'new',
+    label: 'New licences',
+    about: 'Drivers entering the national register or gaining new vehicle categories.',
+    tone: '',
+    icon: 'card',
+    events: [
+      { type: 'ISSUED', label: 'Issued', help: 'First national licence card issued to a driver' },
+      { type: 'CATEGORY_ADDED', label: 'Category added', help: 'An extra vehicle category added to an existing licence' },
+      { type: 'CONVERTED', label: 'Legacy converted', help: 'An old regional or paper licence replaced by the national licence' },
+    ],
+  },
+  {
+    key: 'card',
+    label: 'Card services',
+    about: 'The routine life of cards already in circulation.',
+    tone: 'gold',
+    icon: 'history',
+    events: [
+      { type: 'RENEWED', label: 'Renewed', help: 'Validity extended at the end of its term' },
+      { type: 'REPLACED', label: 'Replaced', help: 'Lost, stolen or damaged card reprinted' },
+      { type: 'EXPIRED', label: 'Expired', help: 'Validity ended without renewal' },
+    ],
+  },
+  {
+    key: 'enf',
+    label: 'Enforcement',
+    about: 'Actions that follow traffic offences, from penalty points to revocation.',
+    tone: 'red',
+    icon: 'penalty',
+    events: [
+      { type: 'PENALTY', label: 'Penalty points', help: 'Demerit points recorded against a licence' },
+      { type: 'SUSPENDED', label: 'Suspended', help: 'Licence temporarily withdrawn' },
+      { type: 'REINSTATED', label: 'Reinstated', help: 'Suspension ended; licence valid again' },
+      { type: 'REVOKED', label: 'Revoked', help: 'Licence cancelled' },
+      { type: 'RETEST_REQUIRED', label: 'Retest ordered', help: 'Driver must pass the driving test again' },
+      { type: 'RETEST_CLEARED', label: 'Retest passed', help: 'Driver passed the ordered retest' },
+    ],
+  },
+];
+const EVENT_TYPES = EVENT_GROUPS.flatMap((g) => g.events.map((e) => e.type));
+const EVENT_LABEL = Object.fromEntries(EVENT_GROUPS.flatMap((g) => g.events.map((e) => [e.type, e.label])));
+const groupTotal = (counts: Record<string, number>, key: string) =>
+  EVENT_GROUPS.find((g) => g.key === key)!.events.reduce((a, e) => a + (counts[e.type] ?? 0), 0);
+const pct = (v: number, of: number) => (of ? `${Math.round((v / of) * 100)}%` : '0%');
 
 interface Activity {
   from: string;
@@ -155,57 +237,167 @@ interface Activity {
 
 function ActivitySection() {
   const { qs, bar } = useRange();
+  const [view, setView] = useState<'summary' | 'table'>('summary');
   const { data, error, loading } = useApi<Activity>(`/reports/authority-activity${qs}`);
   const totals = useMemo(() => {
     const t: Record<string, number> = {};
     for (const r of data?.rows ?? []) for (const e of EVENT_TYPES) t[e] = (t[e] ?? 0) + (r.counts[e] ?? 0);
     return t;
   }, [data]);
-  const headers = ['Region', 'Authority', ...EVENT_TYPES, 'Total'];
-  const rows: Cell[][] = (data?.rows ?? []).map((r) => [r.region, r.authority, ...EVENT_TYPES.map((e) => r.counts[e] ?? 0), sum(r.counts)]);
+  const sorted = useMemo(() => [...(data?.rows ?? [])].sort((a, b) => sum(b.counts) - sum(a.counts)), [data]);
+  const page = usePagination(sorted, { label: 'authorities' });
+  const grand = sum(totals);
+  const headers = ['Region', 'Authority', ...EVENT_TYPES.map((e) => EVENT_LABEL[e]!), 'Total'];
+  const rows: Cell[][] = sorted.map((r) => [r.region, r.authority, ...EVENT_TYPES.map((e) => r.counts[e] ?? 0), sum(r.counts)]);
+  const maxAuthority = Math.max(1, ...sorted.map((r) => sum(r.counts)));
+
   return (
     <>
       {bar}
       <ErrorBox error={error} />
       {loading && !data && <Loading />}
       {data && (
-        <div className="card">
-          <div className="card-head">
-            <h2>Licensing activity by region and authority</h2>
-            <CsvButton name="licensing-activity" headers={headers} rows={rows.length ? [...rows, ['TOTAL', '', ...EVENT_TYPES.map((e) => totals[e] ?? 0), sum(totals)]] : []} />
-          </div>
+        <div style={{ opacity: loading ? 0.6 : 1, transition: 'opacity .15s' }}>
           <Period from={data.from} to={data.to} />
-          {data.rows.length === 0 ? (
-            <div className="empty">No licensing events in this period</div>
+
+          <div className="grid cols-4">
+            <Stat label="All licence events" value={grand} icon="zap" />
+            <Stat label="New licences issued" value={totals.ISSUED ?? 0} icon="card" tone="blue" />
+            <Stat label="Card services" value={groupTotal(totals, 'card')} icon="history" tone="gold" />
+            <Stat label="Enforcement actions" value={groupTotal(totals, 'enf')} icon="penalty" tone="red" />
+          </div>
+
+          {grand === 0 ? (
+            <div className="card empty" style={{ marginTop: 20 }}>No licensing events in this period. Try a longer period above.</div>
           ) : (
-            <div className="table-wrap" style={{ overflowX: 'auto' }}>
-              <table>
-                <thead>
-                  <tr>
-                    <th>Region</th>
-                    <th>Authority</th>
-                    {EVENT_TYPES.map((e) => <th key={e} style={{ textAlign: 'right' }}>{nice(e)}</th>)}
-                    <th style={{ textAlign: 'right' }}>Total</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {data.rows.map((r) => (
-                    <tr key={`${r.region}|${r.authority}`}>
-                      <td>{r.region}</td>
-                      <td>{r.authority}</td>
-                      {EVENT_TYPES.map((e) => <td key={e} style={{ textAlign: 'right' }} className={r.counts[e] ? '' : 'muted'}>{r.counts[e] ?? 0}</td>)}
-                      <td style={{ textAlign: 'right', fontWeight: 700 }}>{sum(r.counts)}</td>
-                    </tr>
-                  ))}
-                  <tr style={{ background: 'var(--brand-50)', fontWeight: 700 }}>
-                    <td>Total</td>
-                    <td />
-                    {EVENT_TYPES.map((e) => <td key={e} style={{ textAlign: 'right' }}>{totals[e] ?? 0}</td>)}
-                    <td style={{ textAlign: 'right' }}>{sum(totals)}</td>
-                  </tr>
-                </tbody>
-              </table>
-            </div>
+            <>
+              <div className="grid cols-3">
+                {EVENT_GROUPS.map((g) => {
+                  const gt = groupTotal(totals, g.key);
+                  const max = Math.max(1, ...g.events.map((e) => totals[e.type] ?? 0));
+                  return (
+                    <div className={`card rp-group ${g.tone}`} key={g.key}>
+                      <div className="rp-group-head">
+                        <span className={`rp-dot ${g.tone}`}><Icon name={g.icon} size={16} /></span>
+                        <div>
+                          <h3>{g.label}</h3>
+                          <p>{g.about}</p>
+                        </div>
+                        <div className="rp-group-total">
+                          <b>{gt.toLocaleString()}</b>
+                          <span>{pct(gt, grand)} of all</span>
+                        </div>
+                      </div>
+                      <div className="bars">
+                        {g.events.map((e) => {
+                          const v = totals[e.type] ?? 0;
+                          return (
+                            <div className="bar-row rp-bar" key={e.type} title={e.help}>
+                              <span className="k">
+                                {e.label}
+                                <small>{e.help}</small>
+                              </span>
+                              <div className="bar-track">
+                                <div className={`bar-fill ${g.tone}`} style={{ width: `${(v / max) * 100}%`, minWidth: v ? 6 : 0 }} />
+                              </div>
+                              <span className={`v${v ? '' : ' muted'}`}>{v.toLocaleString()}</span>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+
+              <div className="card" style={{ marginTop: 20 }}>
+                <div className="card-head rp-head">
+                  <div>
+                    <h2>By licensing authority</h2>
+                    <p className="muted">Which offices did the work. Busiest first.</p>
+                  </div>
+                  <div className="rp-actions">
+                    <div className="rp-presets small" role="group" aria-label="View">
+                      <button type="button" className={view === 'summary' ? 'on' : ''} onClick={() => setView('summary')}>Summary</button>
+                      <button type="button" className={view === 'table' ? 'on' : ''} onClick={() => setView('table')}>Full table</button>
+                    </div>
+                    <CsvButton name="licensing-activity" headers={headers} rows={rows.length ? [...rows, ['TOTAL', '', ...EVENT_TYPES.map((e) => totals[e] ?? 0), grand]] : []} />
+                  </div>
+                </div>
+
+                {view === 'summary' ? (
+                  <>
+                    <div className="rp-legend">
+                      {EVENT_GROUPS.map((g) => (
+                        <span key={g.key}><i className={`rp-swatch ${g.tone}`} />{g.label}</span>
+                      ))}
+                    </div>
+                    <ul className="rp-authorities">
+                      {page.rows.map((r) => {
+                        const t = sum(r.counts);
+                        return (
+                          <li key={`${r.region}|${r.authority}`}>
+                            <div className="rp-auth-name">
+                              <strong>{r.authority}</strong>
+                              <span className="muted">{r.region}</span>
+                            </div>
+                            <div className="rp-stack" style={{ width: `${Math.max(8, (t / maxAuthority) * 100)}%` }}>
+                              {EVENT_GROUPS.map((g) => {
+                                const v = groupTotal(r.counts, g.key);
+                                return v ? <span key={g.key} className={g.tone} style={{ flexGrow: v }} title={`${g.label}: ${v}`} /> : null;
+                              })}
+                            </div>
+                            <div className="rp-auth-nums">
+                              {EVENT_GROUPS.map((g) => (
+                                <span key={g.key} title={g.label}><i className={`rp-swatch ${g.tone}`} />{groupTotal(r.counts, g.key)}</span>
+                              ))}
+                              <b>{t.toLocaleString()}</b>
+                            </div>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  </>
+                ) : (
+                  <div className="table-wrap rp-table-wrap">
+                    <table className="rp-table">
+                      <thead>
+                        <tr className="rp-groups">
+                          <th colSpan={2} />
+                          {EVENT_GROUPS.map((g) => <th key={g.key} colSpan={g.events.length} className={g.tone}>{g.label}</th>)}
+                          <th />
+                        </tr>
+                        <tr>
+                          <th className="sticky">Authority</th>
+                          <th>Region</th>
+                          {EVENT_GROUPS.flatMap((g) => g.events.map((e) => <th key={e.type} className="num" title={e.help}>{e.label}</th>))}
+                          <th className="num">Total</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {page.rows.map((r) => (
+                          <tr key={`${r.region}|${r.authority}`}>
+                            <td className="sticky"><strong>{r.authority}</strong></td>
+                            <td>{r.region}</td>
+                            {EVENT_TYPES.map((e) => <td key={e} className={`num${r.counts[e] ? '' : ' muted'}`}>{r.counts[e] ?? 0}</td>)}
+                            <td className="num"><b>{sum(r.counts)}</b></td>
+                          </tr>
+                        ))}
+                      </tbody>
+                      <tfoot>
+                        <tr>
+                          <td className="sticky">All authorities</td>
+                          <td />
+                          {EVENT_TYPES.map((e) => <td key={e} className="num">{totals[e] ?? 0}</td>)}
+                          <td className="num">{grand}</td>
+                        </tr>
+                      </tfoot>
+                    </table>
+                  </div>
+                )}
+                {page.pager}
+              </div>
+            </>
           )}
         </div>
       )}
@@ -373,6 +565,7 @@ interface SpecialCase {
 function SpecialSection() {
   const { qs, bar } = useRange();
   const { data, error, loading } = useApi<SpecialCase[]>(`/reports/special-cases${qs}`);
+  const sp = usePagination(data, { label: 'cases' });
   const headers = ['Application', 'Permit', 'Status', 'Region', 'Vehicle', 'Owner', 'Holder', 'NDIN', 'Justification', 'Decided by', 'Decision reason', 'Decided at', 'Signature'];
   const rows: Cell[][] = (data ?? []).map((r) => [r.applicationNumber, r.permitNumber, r.status, r.region, r.vehicle?.plateNumber, r.vehicle?.ownerName, r.holder?.fullName, r.holder?.ndin, r.justification, r.decidedById, r.decisionReason, fmtDate(r.decidedAt), r.decisionSignature]);
   return (
@@ -395,7 +588,7 @@ function SpecialSection() {
                   <tr><th>Application / permit</th><th>Status</th><th>Region</th><th>Vehicle</th><th>Holder</th><th>Justification</th><th>Decision</th><th>Signature</th></tr>
                 </thead>
                 <tbody>
-                  {data.map((r) => (
+                  {sp.rows.map((r) => (
                     <tr key={r.applicationNumber}>
                       <td><span className="mono">{r.applicationNumber}</span>{r.permitNumber && <div className="muted mono">{r.permitNumber}</div>}</td>
                       <td><Badge value={r.status} /></td>
@@ -412,6 +605,7 @@ function SpecialSection() {
                   ))}
                 </tbody>
               </table>
+              {sp.pager}
             </div>
           )}
         </div>
@@ -434,6 +628,9 @@ interface DataQuality {
 
 function DataQualitySection() {
   const { data, error, loading, reload } = useApi<DataQuality>('/reports/data-quality');
+  const dup = usePagination(data?.possibleDuplicates, { label: 'groups' });
+  const odLegacy = usePagination(data?.overdueLegacyInvestigations, { label: 'investigations' });
+  const odTint = usePagination(data?.overdueTintApplications, { label: 'applications' });
   if (loading && !data) return <Loading />;
   if (error) return <ErrorBox error={error} />;
   if (!data) return null;
@@ -467,7 +664,7 @@ function DataQualitySection() {
           <table>
             <thead><tr><th>Full name</th><th>Date of birth</th><th>Records</th><th>NDINs</th></tr></thead>
             <tbody>
-              {data.possibleDuplicates.map((g) => (
+              {dup.rows.map((g) => (
                 <tr key={`${g.fullName}|${g.dateOfBirth}`}>
                   <td style={{ textTransform: 'capitalize' }}>{g.fullName}</td>
                   <td>{fmtDate(g.dateOfBirth)}</td>
@@ -478,6 +675,7 @@ function DataQualitySection() {
             </tbody>
           </table>
         )}
+        {dup.pager}
       </div>
       <div className="grid cols-2">
         <div className="card">
@@ -490,9 +688,10 @@ function DataQualitySection() {
           ) : (
             <table>
               <thead><tr><th>Legacy number</th><th>Region</th><th>Due</th></tr></thead>
-              <tbody>{data.overdueLegacyInvestigations.map((r) => <tr key={r.id}><td className="mono">{r.legacyNumber}</td><td>{r.region ?? '—'}</td><td style={{ color: 'var(--bad)' }}>{fmtDate(r.investigationDueAt)}</td></tr>)}</tbody>
+              <tbody>{odLegacy.rows.map((r) => <tr key={r.id}><td className="mono">{r.legacyNumber}</td><td>{r.region ?? '—'}</td><td style={{ color: 'var(--bad)' }}>{fmtDate(r.investigationDueAt)}</td></tr>)}</tbody>
             </table>
           )}
+          {odLegacy.pager}
         </div>
         <div className="card">
           <div className="card-head">
@@ -504,9 +703,10 @@ function DataQualitySection() {
           ) : (
             <table>
               <thead><tr><th>Application</th><th>Status</th><th>Region</th><th>Due</th></tr></thead>
-              <tbody>{data.overdueTintApplications.map((r) => <tr key={r.id}><td className="mono">{r.applicationNumber}</td><td><Badge value={r.status} /></td><td>{r.region ?? '—'}</td><td style={{ color: 'var(--bad)' }}>{fmtDate(r.dueAt)}</td></tr>)}</tbody>
+              <tbody>{odTint.rows.map((r) => <tr key={r.id}><td className="mono">{r.applicationNumber}</td><td><Badge value={r.status} /></td><td>{r.region ?? '—'}</td><td style={{ color: 'var(--bad)' }}>{fmtDate(r.dueAt)}</td></tr>)}</tbody>
             </table>
           )}
+          {odTint.pager}
         </div>
       </div>
     </>
@@ -585,6 +785,7 @@ function AuditSection() {
   const [entityId, setEntityId] = useState('');
   const q = new URLSearchParams({ take: '200', ...(entity ? { entity } : {}), ...(entityId ? { entityId } : {}) });
   const audit = useApi<any[]>(`/admin/audit?${q}`);
+  const au = usePagination(audit.data, { label: 'entries' });
   return (
     <div className="card">
       <div className="card-head">
@@ -606,16 +807,28 @@ function AuditSection() {
         <table>
           <thead><tr><th>When</th><th>Role</th><th>Action</th><th>Entity</th></tr></thead>
           <tbody>
-            {audit.data.map((a) => (
+            {au.rows.map((a) => (
               <tr key={a.id}><td>{new Date(a.at).toLocaleString()}</td><td>{a.role ?? 'public'}</td><td className="mono">{a.action}</td><td>{a.entity} <span className="mono muted">{a.entityId}</span></td></tr>
             ))}
           </tbody>
         </table>
       )}
+      {au.pager}
       <p className="muted">Read-only. Entries cannot be edited or deleted by any role.</p>
     </div>
   );
 }
+
+/** One plain-language line per tab, shown under the tab bar. */
+const ABOUT: Record<string, string> = {
+  activity: 'Every change to a driving licence (issue, renewal, suspension and so on) is recorded as an event. This report counts those events per licensing authority, so you can compare workload between regions and spot unusual enforcement.',
+  legacy: 'Progress converting old regional and paper licences to the national licence, against the deadlines in the directive.',
+  tint: 'The six-monthly return on window-tint permits: applications, decisions and permits in force.',
+  special: 'Diplomatic, foreign and other special-case licences handled in the period.',
+  quality: 'Records that need attention: possible duplicate people, missing data and identity checks still open.',
+  alerts: 'Automatic warnings when a figure crosses its threshold, so problems are seen early.',
+  audit: 'Who did what, and when. Every change in the system is logged here and cannot be edited.',
+};
 
 const TABS: { key: string; label: string; icon: IconName; roles: Role[]; render: () => ReactNode }[] = [
   { key: 'activity', label: 'Licensing activity', icon: 'card', roles: [...NATIONAL, ...REGIONAL, 'LICENSING_SUPERVISOR', 'ANALYST', 'AUDITOR'], render: () => <ActivitySection /> },
@@ -651,14 +864,24 @@ export default function ReportsPage() {
         <div className="card empty">Your role does not have access to national reports.</div>
       ) : (
         <>
-          <div className="row" style={{ gap: 8, marginBottom: 20 }}>
+          <nav className="tabs" role="tablist" aria-label="Report sections">
             {tabs.map((t) => (
-              <button key={t.key} className={current?.key === t.key ? '' : 'secondary'} onClick={() => setActive(t.key)}>
+              <button key={t.key} role="tab" aria-selected={current?.key === t.key} className={current?.key === t.key ? 'active' : ''} onClick={() => setActive(t.key)}>
                 <Icon name={t.icon} size={16} /> {t.label}
               </button>
             ))}
-          </div>
-          {current && <div key={current.key}>{current.render()}</div>}
+          </nav>
+          {current && (
+            <section role="tabpanel" key={current.key} className="tab-panel">
+              {ABOUT[current.key] && (
+                <div className="rp-about">
+                  <Icon name="info" size={18} />
+                  <p>{ABOUT[current.key]}</p>
+                </div>
+              )}
+              {current.render()}
+            </section>
+          )}
         </>
       )}
     </>

@@ -3,7 +3,7 @@
 import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
 import { Suspense, useEffect, useState } from 'react';
-import { Icon, Logo } from '@/components/Icons';
+import { Icon } from '@/components/Icons';
 import { ErrorBox, useAction } from '@/components/ui';
 import { VerificationResult } from '@/components/VerificationResult';
 import { api } from '@/lib/api';
@@ -29,9 +29,10 @@ function VerifyInner() {
     <div className="public">
       <header className="public-head">
         <div className="brandline">
-          <div className="logo-mark" style={{ width: 38, height: 38 }}>
-            <Logo size={21} />
-          </div>
+          <span className="emblem-mark" style={{ width: 40, height: 40 }}>
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img src="/Emblem_of_Ethiopia.svg.webp" alt="" />
+          </span>
           <div>
             {t('ministry')}
             <small>National Driver Licensing & Tint Permit System</small>

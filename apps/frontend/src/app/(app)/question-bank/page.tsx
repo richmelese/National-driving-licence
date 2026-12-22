@@ -1,10 +1,11 @@
 'use client';
 
 import { LICENCE_CATEGORIES } from '@dms/shared';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Icon } from '@/components/Icons';
+import { usePagination, useServerPagination } from '@/components/Pagination';
 import { ErrorBox, Feedback, Field, useAction, useApi } from '@/components/ui';
-import { api, fmtDate } from '@/lib/api';
+import { api, asPage, fmtDate, Paged } from '@/lib/api';
 import { hasRole, SessionUser, useAuth } from '@/lib/auth';
 import { LANGUAGE_NAME, pct, Stat, StatusBadge, Tabs } from '../test-centre/parts';
 import { QuestionForm, TranslationEditor } from './editor';
@@ -73,13 +74,24 @@ function QuestionsTab({ user, topics, reviewQueue }: { user: SessionUser | null;
   const [mine, setMine] = useState(false);
   const [selected, setSelected] = useState<string | null>(() => (typeof window !== 'undefined' ? new URLSearchParams(window.location.search).get('open') : null));
   const [creating, setCreating] = useState(false);
-  const params = new URLSearchParams();
+  const [term, setTerm] = useState('');
+  const pg = useServerPagination(25);
+  useEffect(() => {
+    const t = setTimeout(() => setTerm(q.trim().length > 2 ? q.trim() : ''), 300);
+    return () => clearTimeout(t);
+  }, [q]);
+  useEffect(() => pg.reset(), [status, category, topic, term, mine]); // eslint-disable-line react-hooks/exhaustive-deps
+  const params = new URLSearchParams({ paged: '1', page: String(pg.page + 1), limit: String(pg.take) });
   if (status) params.set('status', status);
   if (category) params.set('category', category);
   if (topic) params.set('topic', topic);
-  if (q.trim().length > 2) params.set('q', q.trim());
+  if (term) params.set('q', term);
   if (mine) params.set('mine', '1');
-  const { data, error, loading, reload } = useApi<Question[]>(`/question-bank?${params.toString()}`);
+  const { data: raw, error, loading, reload } = useApi<Paged<Question> | Question[]>(`/question-bank?${params.toString()}`);
+  // Older servers ignore paged=1 and return the whole (filtered) list: slice it here.
+  const data = asPage(raw, pg.skip, pg.take);
+  const rows = data?.items ?? [];
+  const pager = data ? pg.pager(data.total, 'questions') : null;
 
   return (
     <>
@@ -142,13 +154,13 @@ function QuestionsTab({ user, topics, reviewQueue }: { user: SessionUser | null;
                 <input type="checkbox" style={{ width: 'auto' }} checked={mine} onChange={(e) => setMine(e.target.checked)} /> mine
               </label>
             )}
-            {data && <span className="total">{data.length}</span>}
+            {data && <span className="total">{data.total}</span>}
           </div>
         </div>
         <ErrorBox error={error} />
         {loading && !data && <div className="empty">Loading…</div>}
-        {data && data.length === 0 && <div className="empty">{reviewQueue ? 'Nothing waiting for review.' : 'No questions match.'}</div>}
-        {data && data.length > 0 && (
+        {data && data.total === 0 && <div className="empty">{reviewQueue ? 'Nothing waiting for review.' : 'No questions match.'}</div>}
+        {data && rows.length > 0 && (
           <div style={{ overflowX: 'auto' }}>
             <table>
               <thead>
@@ -164,13 +176,14 @@ function QuestionsTab({ user, topics, reviewQueue }: { user: SessionUser | null;
                 </tr>
               </thead>
               <tbody>
-                {data.map((x) => (
-                  <tr key={x.id} style={{ opacity: x.status === 'RETIRED' ? 0.55 : 1, background: selected === x.id ? 'var(--brand-50)' : undefined }}>
+                {rows.map((x) => (
+                  <tr key={x.id} style={{ opacity: x.status === 'RETIRED' || x.active === false ? 0.55 : 1, background: selected === x.id ? 'var(--brand-50)' : undefined }}>
                     <td className="mono" style={{ whiteSpace: 'nowrap', fontSize: 12 }}>
                       {x.code ?? '—'}
                     </td>
                     <td>
                       <StatusBadge value={x.status} />
+                      {x.status === 'APPROVED' && x.active === false && <div style={{ marginTop: 4 }}><span className="badge warn">INACTIVE</span></div>}
                     </td>
                     <td>
                       <TopicChip topics={topics} code={x.topic} />
@@ -209,6 +222,7 @@ function QuestionsTab({ user, topics, reviewQueue }: { user: SessionUser | null;
             </table>
           </div>
         )}
+        {pager}
       </div>
     </>
   );
@@ -241,7 +255,7 @@ function QuestionPanel({ id, user, topics, onChanged, onClose }: { id: string; u
       {preview && <PreviewModal q={q} topics={topics} onClose={() => setPreview(false)} />}
       <div className="card-head">
         <h2>
-          <span className="mono">{q.code ?? '—'}</span> <StatusBadge value={q.status} /> {topicName(topics, q.topic)} · {q.category ?? 'All categories'}
+          <span className="mono">{q.code ?? '—'}</span> <StatusBadge value={q.status} /> {q.active === false && <span className="badge warn">INACTIVE</span>} {topicName(topics, q.topic)} · {q.category ?? 'All categories'}
         </h2>
         <div style={{ display: 'flex', gap: 8 }}>
           <button type="button" className="secondary" onClick={() => setPreview(true)}>
@@ -260,6 +274,7 @@ function QuestionPanel({ id, user, topics, onChanged, onClose }: { id: string; u
       <Feedback error={act.error} message={act.message} />
       {q.reviewNote && <div className="alert">Reviewer note: {q.reviewNote}</div>}
       {q.retiredReason && <div className="alert bad">Retired: {q.retiredReason}</div>}
+      {q.status === 'APPROVED' && q.active === false && <div className="alert">Inactive: this approved question is suspended and is not drawn into new tests until a reviewer reinstates it.</div>}
 
       {editing && topics ? (
         <QuestionForm
@@ -346,6 +361,21 @@ function QuestionPanel({ id, user, topics, onChanged, onClose }: { id: string; u
         )}
         {isReviewer && q.status === 'APPROVED' && (
           <>
+            {q.active === false ? (
+              <button type="button" disabled={act.busy} onClick={() => run(() => api(`/question-bank/${q.id}/reinstate`, { body: {} }), 'Reinstated — the question is back in the live pool')}>
+                <Icon name="check" size={14} /> Reinstate
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="secondary"
+                disabled={act.busy}
+                title="Temporarily take the question out of the live pool (can be reinstated)"
+                onClick={() => window.confirm('Suspend this question? It is not drawn into new tests until it is reinstated.') && run(() => api(`/question-bank/${q.id}/suspend`, { body: note.trim() ? { reason: note.trim() } : {} }), 'Suspended — the question is inactive')}
+              >
+                Suspend
+              </button>
+            )}
             <Field label="Reason for retiring (leaked, faulty, outdated law)">
               <input value={note} onChange={(e) => setNote(e.target.value)} style={{ minWidth: 320 }} />
             </Field>
@@ -386,6 +416,7 @@ function StatsTab({ topics }: { topics: Topic[] | null }) {
   const [low, setLow] = useState('30');
   const [high, setHigh] = useState('98');
   const { data, error } = useApi<Stats>(`/question-bank/stats?minShown=${minShown}&low=${low}&high=${high}`);
+  const flagged = usePagination(data?.flagged, { label: 'questions' });
   return (
     <>
       {data && (
@@ -428,7 +459,7 @@ function StatsTab({ topics }: { topics: Topic[] | null }) {
               </tr>
             </thead>
             <tbody>
-              {data.flagged.map((f) => (
+              {flagged.rows.map((f) => (
                 <tr key={f.id}>
                   <td style={{ maxWidth: 420 }}>
                     <span className="mono muted" style={{ fontSize: 12 }}>{f.code}</span> {f.text}
@@ -446,6 +477,7 @@ function StatsTab({ topics }: { topics: Topic[] | null }) {
             </tbody>
           </table>
         )}
+        {flagged.pager}
       </div>
     </>
   );

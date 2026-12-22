@@ -4,6 +4,7 @@ import { GLASS_POSITIONS } from '@dms/shared';
 import Link from 'next/link';
 import { useCallback, useEffect, useState } from 'react';
 import { Icon } from '@/components/Icons';
+import { usePagination } from '@/components/Pagination';
 import {
   discardQueued,
   enqueue,
@@ -43,6 +44,7 @@ export default function PolicePage() {
   const [queue, setQueue] = useState<QueuedRecord[]>([]);
   const [meters, setMeters] = useState<any[]>([]);
   const isOfficer = hasRole(user, 'TRAFFIC_POLICE');
+  const { rows: queueRows, pager: queuePager } = usePagination(queue, { label: 'records' });
 
   const sync = useCallback(async () => {
     if (!loadQueue().length) return;
@@ -244,7 +246,7 @@ export default function PolicePage() {
           <table>
             <thead><tr><th>Captured</th><th>Type</th><th>Record</th><th>Status</th><th /></tr></thead>
             <tbody>
-              {queue.map((q) => (
+              {queueRows.map((q) => (
                 <tr key={q.clientRef}>
                   <td>{new Date(String(q.body.recordedAt ?? q.queuedAt)).toLocaleString()}</td>
                   <td>{q.path === '/tint/violations' ? 'Tint check' : 'Offence'}</td>
@@ -255,6 +257,7 @@ export default function PolicePage() {
               ))}
             </tbody>
           </table>
+          {queuePager}
         </div>
       )}
 

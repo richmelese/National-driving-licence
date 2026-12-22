@@ -1,12 +1,15 @@
 import { BadRequestException, ForbiddenException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { Cron, CronExpression } from '@nestjs/schedule';
-import { Prisma, ProctorViolationType, Role, TestBookingStatus, TestType, WrittenTestStatus } from '@prisma/client';
+import { Prisma, ProctorViolationType, Role, TestBookingStatus, TestOutcome, TestType, WrittenTestStatus } from '@prisma/client';
 import { LicenceCategory } from '@dms/shared';
 import { createHash } from 'crypto';
 import { AuthUser, userHas } from '../common/auth';
+import { AppException } from '../common/errors';
+import { paged, pageParams } from '../common/paging';
 import { NotificationsService } from '../common/notifications.service';
 import { LicencesService } from '../licences/licences.service';
 import { PrismaService } from '../prisma/prisma.service';
+import { assertCandidateEligible, assertNoLockedPass, assertSeparation, outcomeOf } from './exam-guards';
 import { grade, GradeItem, isExpired, SUBMIT_GRACE_SECONDS, TopicScore, violationOutcome } from './exam-rules';
 import { availableLanguages, drawQuestions, LANGUAGE_NAMES, localize, testRules } from './question-pool';
 
@@ -26,6 +29,24 @@ export interface CreateSessionInput {
   cameraRequired?: boolean;
   /** Violations after which the test is submitted automatically. */
   maxViolations?: number;
+  /** Walk-in: return the candidate's running test (handed over to this supervisor) instead of refusing. */
+  resume?: boolean;
+}
+
+/** Machine-readable end of a written test, for the scorecard (the free-text endReason stays). */
+export type WrittenEndCode = 'SUBMITTED' | 'TIMED_OUT' | 'TERMINATED' | 'VOID';
+export function endCodeOf(status: WrittenTestStatus): WrittenEndCode | null {
+  return status === WrittenTestStatus.IN_PROGRESS ? null : (status as WrittenEndCode);
+}
+
+export interface WrittenListQuery {
+  driverId?: string;
+  status?: string;
+  category?: string;
+  q?: string;
+  page?: string | number;
+  limit?: string | number;
+  paged?: string;
 }
 
 export const DEFAULT_MAX_VIOLATIONS = 5;
@@ -72,14 +93,25 @@ export class TestingService {
     return order;
   }
 
-  /** Creates a CBT session after the caller has checked who may sit it. Time and pass mark come from the blueprint. */
+  /**
+   * Creates a CBT session after the caller has checked who may sit it. Time and pass mark come from
+   * the blueprint. Refused for the supervisor's own test, an ineligible candidate and a locked pass.
+   */
   async createSession(p: CreateSessionInput) {
-    const { timeMinutes, passMark } = await testRules(this.prisma, p.category);
+    const { retestRequired } = await assertCandidateEligible(this.prisma, p.driverId);
+    await assertSeparation(this.prisma, p.supervisorId, p.driverId, 'supervise');
     const open = await this.prisma.writtenTestSession.findFirst({ where: { driverId: p.driverId, category: p.category, status: WrittenTestStatus.IN_PROGRESS } });
     if (open) {
-      if (!isExpired(open.expiresAt, new Date(), SUBMIT_GRACE_SECONDS)) throw new BadRequestException('A written test for this category is already in progress');
+      if (!isExpired(open.expiresAt, new Date(), SUBMIT_GRACE_SECONDS)) {
+        if (!p.resume) throw new BadRequestException('A written test for this category is already in progress');
+        // Walk-in resume (browser crash, kiosk change): the same questions, answers and deadline.
+        if (open.examinerId === p.supervisorId) return open;
+        return this.prisma.writtenTestSession.update({ where: { id: open.id }, data: { examinerId: p.supervisorId } });
+      }
       await this.finalize(open.id, WrittenTestStatus.TIMED_OUT, 'Time limit reached (closed when a new test was started)');
     }
+    await assertNoLockedPass(this.prisma, p.driverId, p.category, TestType.WRITTEN, retestRequired);
+    const { timeMinutes, passMark } = await testRules(this.prisma, p.category);
     const questionIds = await drawQuestions(this.prisma, p.category, p.language);
     const startedAt = new Date();
     return this.prisma.writtenTestSession.create({
@@ -108,13 +140,20 @@ export class TestingService {
   async start(dto: StartTestInput, actor: AuthUser) {
     await this.licences.assertIndependentExaminer(actor);
     const driver = await this.prisma.driver.findUnique({ where: { id: dto.driverId } });
-    if (!driver) throw new NotFoundException('Driver not found');
+    if (!driver) throw AppException.notFound('EXAM_DRIVER_NOT_FOUND', 'Driver not found', { driverId: dto.driverId });
+    await assertSeparation(this.prisma, actor.id, driver.id, 'start');
     const training = await this.licences.trainingStatus(driver.id, dto.category);
     if (!training.complete) {
       throw new BadRequestException(`Training for ${dto.category} is not complete (theory ${training.theory}/${training.minTheoryHours} h, practical ${training.practical}/${training.minPracticalHours} h); the written test follows training`);
     }
-    const s = await this.createSession({ driverId: driver.id, category: dto.category, supervisorId: actor.id, testCentre: dto.testCentre, language: 'en' });
+    const s = await this.createSession({ driverId: driver.id, category: dto.category, supervisorId: actor.id, testCentre: dto.testCentre, language: 'en', resume: true });
     return this.sessionView(s.id);
+  }
+
+  /** Attempt number of a written session: earlier results of the driver for the category (+1). */
+  async writtenAttemptNumber(s: { driverId: string; category: string; startedAt: Date }) {
+    const prior = await this.prisma.testResult.count({ where: { driverId: s.driverId, category: s.category, type: TestType.WRITTEN, outcome: { not: TestOutcome.INCOMPLETE }, takenAt: { lt: s.startedAt } } });
+    return prior + 1;
   }
 
   private async bookingFor(sessionId: string) {
@@ -128,7 +167,7 @@ export class TestingService {
 
   private async load(id: string) {
     const s = await this.prisma.writtenTestSession.findUnique({ where: { id } });
-    if (!s) throw new NotFoundException('Test session not found');
+    if (!s) throw AppException.notFound('EXAM_SESSION_NOT_FOUND', 'Test session not found', { sessionId: id });
     return s;
   }
 
@@ -148,11 +187,12 @@ export class TestingService {
     let s = await this.load(id);
     if (actor) this.assertSupervisor(s, actor);
     if (await this.expireIfDue(s)) s = await this.load(id);
-    const [driver, rows, qs, booking] = await Promise.all([
+    const [driver, rows, qs, booking, attemptNumber] = await Promise.all([
       this.prisma.driver.findUnique({ where: { id: s.driverId }, select: { ndin: true, fullName: true, fullNameAm: true } }),
       this.prisma.writtenTestAnswer.findMany({ where: { sessionId: s.id } }),
       this.prisma.question.findMany({ where: { id: { in: s.questionIds } }, select: VIEW_SELECT }),
       this.bookingFor(s.id),
+      this.writtenAttemptNumber(s),
     ]);
     const ordered = s.questionIds.map((qid) => qs.find((q) => q.id === qid)).filter((q): q is NonNullable<typeof q> => !!q);
     // Languages offered by the switcher: those every drawn question exists in (the session language always qualifies).
@@ -214,6 +254,8 @@ export class TestingService {
       bookingId: booking?.id ?? null,
       submittedAt: s.submittedAt,
       endReason: s.endReason,
+      endCode: endCodeOf(s.status),
+      attemptNumber,
       score: ended ? s.score : null,
       passed: ended ? s.passed : null,
       testResultId: s.testResultId,
@@ -227,8 +269,8 @@ export class TestingService {
   async saveAnswer(id: string, dto: { questionId: string; answer?: number | null; flagged?: boolean }, actor: AuthUser) {
     const s = await this.load(id);
     this.assertSupervisor(s, actor, 'answer in this test');
-    if (await this.expireIfDue(s)) throw new BadRequestException('Time is up: the test was submitted automatically with the answers saved so far');
-    if (s.status !== WrittenTestStatus.IN_PROGRESS) throw new BadRequestException(`This test has already ended (${s.status.toLowerCase().replace('_', ' ')})`);
+    if (await this.expireIfDue(s)) throw AppException.badRequest('EXAM_SESSION_EXPIRED', 'Time is up: the test was submitted automatically with the answers saved so far', { sessionId: s.id });
+    if (s.status !== WrittenTestStatus.IN_PROGRESS) throw AppException.badRequest('EXAM_SESSION_NOT_ACTIVE', `This test has already ended (${s.status.toLowerCase().replace('_', ' ')})`, { sessionId: s.id, status: s.status });
     if (!s.questionIds.includes(dto.questionId)) throw new BadRequestException('The question is not part of this test');
     const q = await this.prisma.question.findUnique({ where: { id: dto.questionId }, select: { options: true } });
     if (!q) throw new NotFoundException('Question not found');
@@ -278,7 +320,7 @@ export class TestingService {
    */
   async submit(id: string, answersIn: number[] | undefined, actor: AuthUser) {
     const s = await this.load(id);
-    if (s.submittedAt || s.status !== WrittenTestStatus.IN_PROGRESS) throw new BadRequestException('This test has already been submitted');
+    if (s.submittedAt || s.status !== WrittenTestStatus.IN_PROGRESS) throw AppException.badRequest('EXAM_SESSION_NOT_ACTIVE', 'This test has already been submitted', { sessionId: s.id, status: s.status });
     this.assertSupervisor(s, actor, 'submit this test');
     const late = isExpired(s.expiresAt, new Date(), SUBMIT_GRACE_SECONDS);
     let override: (number | null)[] | undefined;
@@ -292,7 +334,7 @@ export class TestingService {
       });
     }
     const r = await this.finalize(s.id, late ? WrittenTestStatus.TIMED_OUT : WrittenTestStatus.SUBMITTED, late ? 'Submitted after the time limit; answers saved in time were graded' : null, override);
-    if (!r) throw new BadRequestException('This test has already been submitted');
+    if (!r) throw AppException.badRequest('EXAM_SESSION_NOT_ACTIVE', 'This test has already been submitted', { sessionId: s.id });
     return r;
   }
 
@@ -327,7 +369,7 @@ export class TestingService {
       if (status !== WrittenTestStatus.SUBMITTED) evidence.push(status);
       if (s.violationCount) evidence.push(`VIOLATIONS:${s.violationCount}`);
       const r = await tx.testResult.create({
-        data: { driverId: s.driverId, category: s.category, type: TestType.WRITTEN, score: g.score, passed: g.passed, examinerId: s.examinerId, testCentre: s.testCentre, evidenceRef: evidence.join(';') },
+        data: { driverId: s.driverId, category: s.category, type: TestType.WRITTEN, score: g.score, passed: g.passed, outcome: outcomeOf(g.passed), examinerId: s.examinerId, testCentre: s.testCentre, evidenceRef: evidence.join(';'), remarks: reason },
       });
       await tx.writtenTestSession.update({
         where: { id },
@@ -410,12 +452,13 @@ export class TestingService {
     if (await this.expireIfDue(s)) s = await this.load(id);
     if (s.status === WrittenTestStatus.IN_PROGRESS) throw new BadRequestException('The scorecard is available when the test has ended');
     if (s.status === WrittenTestStatus.VOID) throw new BadRequestException('This test was voided and never graded');
-    const [driver, qs, rows, violations, topics] = await Promise.all([
+    const [driver, qs, rows, violations, topics, attemptNumber] = await Promise.all([
       this.prisma.driver.findUnique({ where: { id: s.driverId }, select: { ndin: true, fullName: true, fullNameAm: true } }),
       this.prisma.question.findMany({ where: { id: { in: s.questionIds } }, select: { ...VIEW_SELECT, code: true, correctIndex: true } }),
       this.prisma.writtenTestAnswer.findMany({ where: { sessionId: s.id } }),
       this.prisma.writtenTestViolation.findMany({ where: { sessionId: s.id }, orderBy: { occurredAt: 'asc' }, select: { type: true, detail: true, occurredAt: true } }),
       this.prisma.questionTopic.findMany({ select: { code: true, name: true, order: true } }),
+      this.writtenAttemptNumber(s),
     ]);
     const ordered = s.questionIds.map((qid) => qs.find((q) => q.id === qid)).filter((q): q is NonNullable<typeof q> => !!q);
     const languages = ordered.length ? availableLanguages(ordered[0]).filter((l) => ordered.every((q) => !!localize(q, l))) : [s.language];
@@ -469,6 +512,8 @@ export class TestingService {
       category: s.category,
       status: s.status,
       endReason: s.endReason,
+      endCode: endCodeOf(s.status),
+      attemptNumber,
       testCentre: s.testCentre,
       startedAt: s.startedAt,
       submittedAt: s.submittedAt,
@@ -489,33 +534,44 @@ export class TestingService {
     };
   }
 
-  /** Test sessions; with driverId, the candidate's attempt history (every supervisor). */
-  async sessions(actor: AuthUser, driverId?: string) {
-    const own = (actor.role === Role.INVIGILATOR || actor.role === Role.EXAMINER) && !driverId;
-    return this.prisma.writtenTestSession.findMany({
-      where: { driverId, ...(own ? { examinerId: actor.id } : {}) },
-      select: {
-        id: true,
-        driverId: true,
-        category: true,
-        score: true,
-        passed: true,
-        examinerId: true,
-        testCentre: true,
-        startedAt: true,
-        submittedAt: true,
-        expiresAt: true,
-        status: true,
-        language: true,
-        passMark: true,
-        violationCount: true,
-        endReason: true,
-        testResultId: true,
-        driver: { select: { ndin: true, fullName: true } },
-        _count: { select: { answerRows: { where: { selected: { not: null } } } } },
-      },
-      orderBy: { startedAt: 'desc' },
-      take: 100,
-    });
+  /**
+   * Test sessions; with driverId, the candidate's attempt history (every supervisor). Filters:
+   * status, category, q (NDIN or name). With paged=1: { items, total, page, limit, totalPages }.
+   */
+  async sessions(actor: AuthUser, f: WrittenListQuery | string = {}) {
+    const q: WrittenListQuery = typeof f === 'string' ? { driverId: f } : f;
+    const own = (actor.role === Role.INVIGILATOR || actor.role === Role.EXAMINER) && !q.driverId;
+    const where: Prisma.WrittenTestSessionWhereInput = { driverId: q.driverId || undefined, ...(own ? { examinerId: actor.id } : {}) };
+    if (q.status && q.status in WrittenTestStatus) where.status = q.status as WrittenTestStatus;
+    if (q.category) where.category = q.category;
+    const term = q.q?.trim();
+    if (term) where.driver = { OR: [{ ndin: { contains: term.toUpperCase() } }, { fullName: { contains: term, mode: 'insensitive' } }] };
+    const select = {
+      id: true,
+      driverId: true,
+      category: true,
+      score: true,
+      passed: true,
+      examinerId: true,
+      testCentre: true,
+      startedAt: true,
+      submittedAt: true,
+      expiresAt: true,
+      status: true,
+      language: true,
+      passMark: true,
+      violationCount: true,
+      endReason: true,
+      testResultId: true,
+      driver: { select: { ndin: true, fullName: true } },
+      _count: { select: { answerRows: { where: { selected: { not: null } } } } },
+    } satisfies Prisma.WrittenTestSessionSelect;
+    if (q.paged !== '1') return this.prisma.writtenTestSession.findMany({ where, select, orderBy: { startedAt: 'desc' }, take: 100 });
+    const { page, limit, skip } = pageParams(q.page, q.limit);
+    const [items, total] = await Promise.all([
+      this.prisma.writtenTestSession.findMany({ where, select, orderBy: { startedAt: 'desc' }, skip, take: limit }),
+      this.prisma.writtenTestSession.count({ where }),
+    ]);
+    return paged(items.map((i) => ({ ...i, endCode: endCodeOf(i.status) })), total, page, limit);
   }
 }

@@ -6,6 +6,8 @@ import { useRouter } from 'next/navigation';
 import { useEffect, useMemo, useState } from 'react';
 import { DriverPicker, PickedDriver } from '@/components/DriverPicker';
 import { Icon } from '@/components/Icons';
+import { useServerPagination } from '@/components/Pagination';
+import { PrintQueue } from '@/components/PrintQueue';
 import { Badge, ErrorBox, Feedback, Field, formData, useAction, useApi } from '@/components/ui';
 import { api, fmtDate } from '@/lib/api';
 import { hasRole, useAuth } from '@/lib/auth';
@@ -41,6 +43,13 @@ export default function ApplicationsPage() {
   const admin = hasRole(user);
   const defaultStatus = admin ? '' : l2 ? 'ELIGIBLE' : l3 ? 'APPROVED' : l1 ? 'APPLIED' : '';
 
+  // Card printing roles work from the print queue; approvers and supervisors can switch to it.
+  const printRoles = hasRole(user, 'CARD_PRINTER', 'LICENSING_APPROVER', 'REGIONAL_SUPERVISOR', 'LICENSING_SUPERVISOR');
+  const printerOnly = l3 && !admin && !l1 && !l2;
+  const [view, setView] = useState<'list' | 'queue'>(printerOnly ? 'queue' : 'list');
+  useEffect(() => setView(printerOnly ? 'queue' : 'list'), [printerOnly]);
+  const showQueue = printRoles && view === 'queue';
+
   const [status, setStatus] = useState<string>(defaultStatus);
   const [type, setType] = useState('');
   const [q, setQ] = useState('');
@@ -56,7 +65,11 @@ export default function ApplicationsPage() {
     if (mine) p.set('mine', 'true');
     return p.toString();
   }, [status, type, query, mine]);
-  const list = useApi<any[]>(`/applications${params ? `?${params}` : ''}`);
+  const pg = useServerPagination(25);
+  // A new filter starts again from the first page.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  useEffect(() => pg.reset(), [params]);
+  const list = useApi<{ items: any[]; total: number }>(showQueue ? null : `/applications?paged=1&skip=${pg.skip}&take=${pg.take}${params ? `&${params}` : ''}`);
   const summary = useApi<any>(`/applications/summary${type ? `?type=${type}` : ''}`);
   const fees = useApi<any[]>('/applications/fees');
   const act = useAction();
@@ -81,22 +94,36 @@ export default function ApplicationsPage() {
 
   return (
     <>
-      <h1>{t('applications')}</h1>
-      <p className="sub">
-        Applied → eligibility checked by the system → paid (when a fee applies) → approved by a licensing approver (L2) → card printed and handed over (L3). The person who opens an application never approves it.
-      </p>
+      <div className="row-between" style={{ alignItems: 'flex-start', flexWrap: 'wrap' }}>
+        <div>
+          <h1>{showQueue ? 'Card print queue' : t('applications')}</h1>
+          <p className="sub">
+            {showQueue
+              ? 'Approved licences waiting for their card, oldest first, and printed cards waiting for the holder. Each card is printed once on registered CR80 card stock; a reprint needs supervisor authorisation.'
+              : 'Applied → eligibility checked by the system → paid (when a fee applies) → approved by a licensing approver (L2) → card printed and handed over (L3). The person who opens an application never approves it.'}
+          </p>
+        </div>
+        {printRoles && (
+          <div className="seg" role="group" aria-label="View">
+            <button type="button" className={view === 'list' ? 'on' : ''} onClick={() => setView('list')}>Applications</button>
+            <button type="button" className={view === 'queue' ? 'on' : ''} onClick={() => setView('queue')}>Print queue</button>
+          </div>
+        )}
+      </div>
+      {showQueue ? <PrintQueue /> : (<>
 
-      <div className="grid cols-4" style={{ marginBottom: 16 }}>
-        {STATUSES.slice(0, 5).map((s) => (
+      <div className="grid q-tiles">
+        {STATUSES.slice(0, 5).map((s, i) => (
           <button
             key={s}
             type="button"
-            className={status === s ? '' : 'secondary'}
+            className={`q-tile${status === s ? ' on' : ''}`}
+            aria-pressed={status === s}
             onClick={() => setStatus(status === s ? '' : s)}
-            style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', padding: '12px 14px', textAlign: 'left' }}
           >
-            <span style={{ fontSize: 12, opacity: 0.8 }}>{QUEUE_LABEL[s]}</span>
-            <strong style={{ fontSize: 22 }}>{summary.data?.counts?.[s] ?? '—'}</strong>
+            <span className="q-step">{i + 1}</span>
+            <span className="q-label">{QUEUE_LABEL[s]}</span>
+            <strong>{summary.data?.counts?.[s] ?? '—'}</strong>
           </button>
         ))}
       </div>
@@ -234,7 +261,7 @@ export default function ApplicationsPage() {
         </div>
         <Feedback error={act.error} message={act.message} />
         <ErrorBox error={list.error} />
-        <table>
+        <table style={{ opacity: list.loading ? 0.55 : 1, transition: 'opacity .15s' }}>
           <thead>
             <tr>
               <th>Application</th>
@@ -249,14 +276,14 @@ export default function ApplicationsPage() {
             </tr>
           </thead>
           <tbody>
-            {list.data?.length === 0 && (
+            {list.data?.items.length === 0 && (
               <tr>
                 <td colSpan={9} className="empty">
                   No applications in this queue.
                 </td>
               </tr>
             )}
-            {list.data?.map((a) => {
+            {list.data?.items.map((a) => {
               const own = a.openedById === user?.id;
               const unpaid = a.feeAmount > 0 && !a.paidAt;
               return (
@@ -311,26 +338,10 @@ export default function ApplicationsPage() {
                           </button>
                         </>
                       )}
-                      {l3 && a.status === 'APPROVED' && (
-                        <button
-                          disabled={act.busy}
-                          onClick={() => {
-                            const cardSerial = prompt('Serial number of the card stock used');
-                            if (cardSerial) void post(`/applications/${a.id}/print`, { cardSerial }, `${a.applicationNumber} printed`);
-                          }}
-                        >
-                          Record print
-                        </button>
-                      )}
-                      {l3 && a.status === 'PRINTED' && (
-                        <button
-                          disabled={act.busy}
-                          onClick={() => {
-                            if (confirm(`Hand over card ${a.cardSerial} to ${a.driver?.fullName}? Confirm you checked the collector's Fayda ID.`)) void post(`/applications/${a.id}/handover`, { identityConfirmed: true }, `${a.applicationNumber} handed over`);
-                          }}
-                        >
-                          Hand over
-                        </button>
+                      {l3 && (a.status === 'APPROVED' || a.status === 'PRINTED') && (
+                        <Link href={`/applications/${a.id}`} className="btn pq-open">
+                          {a.status === 'APPROVED' ? 'Print card' : 'Hand over'}
+                        </Link>
                       )}
                       <Link href={`/applications/${a.id}`} className="icon-btn" title="Open" aria-label="Open">
                         <Icon name="arrow" size={16} />
@@ -342,7 +353,9 @@ export default function ApplicationsPage() {
             })}
           </tbody>
         </table>
+        {list.data && pg.pager(list.data.total, 'applications')}
       </div>
+      </>)}
     </>
   );
 }

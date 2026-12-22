@@ -9,9 +9,12 @@ import {
   LEARNER_PERMIT_MONTHS,
   LicenceCategory,
   NOVICE_PERIOD_YEARS,
+  PRACTICAL_PASS_MARK,
   WRITTEN_TEST_PASS_MARK,
 } from '@dms/shared';
 import { AuthUser } from '../common/auth';
+import { AppException } from '../common/errors';
+import { assertCandidateEligible, assertNoLockedPass, assertSeparation, outcomeOf } from '../testing/exam-guards';
 import { DataCryptoService } from '../common/data-crypto.service';
 import { NotificationsService } from '../common/notifications.service';
 import { NumberingService } from '../common/numbering.service';
@@ -161,26 +164,55 @@ export class LicencesService {
     await this.assertAccredited(actor, [OrganizationType.TEST_CENTRE], 'Tests');
   }
 
-  async recordTest(dto: RecordTestDto, actor: AuthUser) {
+  /**
+   * National practical test record (manual entry and the test centre grading flow). Closes the
+   * manual bypass: a pass needs the practical pass mark, a pass is recorded once per category
+   * (unless a re-test was ordered), a fail or an incomplete test needs remarks, and nobody records
+   * their own test.
+   */
+  async recordTest(dto: RecordTestDto & { gradingSheet?: Prisma.InputJsonValue }, actor: AuthUser) {
     await this.assertIndependentExaminer(actor);
-    await this.driverOrThrow(dto.driverId);
     if (dto.type === TestType.WRITTEN) {
       throw new BadRequestException('Written tests are computer-based from the national question bank: start one under Written tests');
     }
-    if (!dto.evidenceRef) throw new BadRequestException('Practical tests require camera or GPS evidence (evidenceRef)');
-    if (dto.passed === undefined) throw new BadRequestException('Practical tests require the examiner decision (passed)');
+    await assertSeparation(this.prisma, actor.id, dto.driverId, 'grade');
+    const { retestRequired } = await assertCandidateEligible(this.prisma, dto.driverId);
+    const incomplete = dto.outcome === 'INCOMPLETE';
+    const remarks = dto.remarks?.trim() || null;
+    if (!incomplete) {
+      if (!dto.evidenceRef) throw new BadRequestException('Practical tests require camera or GPS evidence (evidenceRef)');
+      if (dto.passed === undefined) throw new BadRequestException('Practical tests require the examiner decision (passed)');
+      if (dto.score === undefined) throw new BadRequestException('Record the score');
+      if (dto.passed && dto.score < PRACTICAL_PASS_MARK) {
+        throw AppException.badRequest('EXAM_PASS_BELOW_MINIMUM', `A practical test cannot be passed with ${dto.score}%: the pass mark is ${PRACTICAL_PASS_MARK}%`, { score: dto.score, passMark: PRACTICAL_PASS_MARK });
+      }
+    }
+    if ((incomplete || dto.passed === false) && !remarks) {
+      throw AppException.badRequest('EXAM_NOTES_REQUIRED', incomplete ? 'Explain why the test could not be completed (remarks)' : 'Explain the failure in the remarks (the candidate receives the reasons)');
+    }
     const now = new Date();
     const [permit, written] = await Promise.all([
       this.prisma.learnerPermit.findFirst({ where: { driverId: dto.driverId, category: dto.category, expiresAt: { gte: now } } }),
       this.prisma.testResult.findFirst({ where: { driverId: dto.driverId, category: dto.category, type: TestType.WRITTEN, passed: true } }),
     ]);
-    const licence = await this.prisma.licence.findUnique({ where: { driverId: dto.driverId } });
-    const isRetest = !!licence?.retestRequired;
     if (!written) throw new BadRequestException(`The written test for ${dto.category} must be passed before the practical test`);
-    if (!permit && !isRetest) throw new BadRequestException(`A valid learner permit for ${dto.category} is required for the practical test`);
-    const passed = dto.passed;
+    if (!permit && !retestRequired) throw new BadRequestException(`A valid learner permit for ${dto.category} is required for the practical test`);
+    await assertNoLockedPass(this.prisma, dto.driverId, dto.category, TestType.PRACTICAL, retestRequired);
+    const passed = incomplete ? false : !!dto.passed;
     return this.prisma.testResult.create({
-      data: { driverId: dto.driverId, category: dto.category, type: dto.type, score: dto.score, passed, examinerId: actor.id, testCentre: dto.testCentre, evidenceRef: dto.evidenceRef },
+      data: {
+        driverId: dto.driverId,
+        category: dto.category,
+        type: dto.type,
+        score: dto.score ?? 0,
+        passed,
+        outcome: outcomeOf(passed, incomplete),
+        remarks,
+        examinerId: actor.id,
+        testCentre: dto.testCentre,
+        evidenceRef: dto.evidenceRef,
+        ...(dto.gradingSheet ? { gradingSheet: dto.gradingSheet } : {}),
+      },
     });
   }
 
@@ -454,22 +486,45 @@ export class LicencesService {
     return licence;
   }
 
-  list(params: { status?: LicenceStatus; region?: string; skip?: number; take?: number }) {
-    return this.prisma.licence.findMany({
-      where: { status: params.status, region: params.region },
+  list(params: { status?: LicenceStatus; region?: string; skip?: number; take?: number; paged?: boolean; q?: string }) {
+    const where: Prisma.LicenceWhereInput = { status: params.status, region: params.region };
+    const term = params.q?.trim();
+    if (term) {
+      where.OR = [
+        { licenceNumber: { contains: term.toUpperCase() } },
+        { driver: { ndin: term.toUpperCase() } },
+        { driver: { fullName: { contains: term, mode: 'insensitive' } } },
+      ];
+    }
+    const find = this.prisma.licence.findMany({
+      where,
       include: LICENCE_INCLUDE,
       orderBy: { createdAt: 'desc' },
       skip: params.skip ?? 0,
       take: Math.min(params.take ?? 50, 200),
     });
+    if (!params.paged) return find;
+    return Promise.all([find, this.prisma.licence.count({ where })]).then(([items, total]) => ({ items, total }));
   }
 
   /** Card data with a signed soft QR (§5.9). The token carries the card version so lost cards fail verification. */
   async card(licenceId: string) {
     const licence = await this.get(licenceId);
+    const token = this.cardToken(licence);
+    return { licence, token, verificationUrl: this.signing.verificationUrl(token), qr: await this.signing.qrDataUrl(token) };
+  }
+
+  /**
+   * Signed QR token for the current card version: r = "<licence number>#<card version>", plus the
+   * holder's names and category expiries so offline readers can show them (older tokens lack these).
+   */
+  cardToken(licence: { licenceNumber: string; cardVersion: number; categories: { category: string; trailerEndorsement: boolean; status: GrantStatus; expiresAt: Date }[]; driver: { fullName: string; fullNameAm: string | null } }) {
     const active = licence.categories.filter((c) => c.status === GrantStatus.ACTIVE);
     const latestExpiry = active.reduce<Date>((m, c) => (c.expiresAt > m ? c.expiresAt : m), new Date());
-    const token = this.signing.issueToken('DL', `${licence.licenceNumber}#${licence.cardVersion}`, latestExpiry);
-    return { licence, token, verificationUrl: this.signing.verificationUrl(token), qr: await this.signing.qrDataUrl(token) };
+    return this.signing.issueToken('DL', `${licence.licenceNumber}#${licence.cardVersion}`, latestExpiry, {
+      n: licence.driver.fullName,
+      na: licence.driver.fullNameAm ?? undefined,
+      c: active.map((c) => ({ cat: `${c.category}${c.trailerEndorsement ? '+E' : ''}`, exp: c.expiresAt.toISOString().slice(0, 10) })),
+    });
   }
 }

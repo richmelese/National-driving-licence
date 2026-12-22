@@ -44,6 +44,7 @@ const en = {
   testing: 'Written tests (CBT)',
   testCentre: 'Test centre',
   questionBank: 'Question bank',
+  assessments: 'Assessments',
   training: 'Training institution',
   institutions: 'Institutions & accreditation',
   masterData: "Licence master data",
@@ -61,6 +62,7 @@ const en = {
 export type DictKey = keyof typeof en;
 
 const am: Partial<Record<DictKey, string>> = {
+  assessments: 'ምዘናዎች',
   appName: 'የአሽከርካሪ ብቃት ማረጋገጫ ፈቃድና የተሽከርካሪ መስታወት እይታ መከለያ ፈቃድ ሥርዓት',
   ministry: 'የሎጂስቲክስ ሚኒስቴር',
   dashboard: 'ዳሽቦርድ',
@@ -247,6 +249,7 @@ const so: Partial<Record<DictKey, string>> = {
 };
 
 const ti: Partial<Record<DictKey, string>> = {
+  assessments: 'ምዘናታት',
   appName: 'ሃገራዊ ስርዓት ፍቓድ ብቕዓት መራሕቲ መካይንን ፍቓድ መሸፈኒ መስትያት ተሽከርከርትን',
   ministry: 'ሚኒስትሪ ሎጂስቲክስ',
   dashboard: 'ዳሽቦርድ',

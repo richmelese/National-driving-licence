@@ -4,6 +4,7 @@ import { COMPLAINT_LEVEL_ROLE, COMPLAINT_LEVELS, COMPLAINT_SLA_WORKING_DAYS, REG
 import type { ComplaintLevel } from '@dms/shared';
 import { useState } from 'react';
 import { Icon } from '@/components/Icons';
+import { usePagination } from '@/components/Pagination';
 import { ErrorBox, Feedback, Field, formData, useAction, useApi } from '@/components/ui';
 import { api, fmtDate } from '@/lib/api';
 import { SessionUser, useAuth } from '@/lib/auth';
@@ -117,6 +118,7 @@ export default function ComplaintsPage() {
   const qs = new URLSearchParams({ ...(status && { status }), ...(overdue && { overdue: 'true' }) }).toString();
   const list = useApi<Complaint[]>(`/complaints${qs ? `?${qs}` : ''}`);
   const detail = useApi<Complaint>(selectedId ? `/complaints/${selectedId}` : null);
+  const { rows, pager } = usePagination(list.data, { label: 'complaints' });
   const file = useAction();
   const act = useAction();
 
@@ -253,7 +255,7 @@ export default function ComplaintsPage() {
                 <tr><th>Number</th><th>About</th><th>Complainant</th><th>Region</th><th>Level</th><th>Status</th><th>Due</th></tr>
               </thead>
               <tbody>
-                {list.data.map((x) => {
+                {rows.map((x) => {
                   const late = isOverdue(x);
                   return (
                     <tr
@@ -281,6 +283,7 @@ export default function ComplaintsPage() {
             </table>
           </div>
         )}
+        {pager}
       </div>
 
       {selectedId && (

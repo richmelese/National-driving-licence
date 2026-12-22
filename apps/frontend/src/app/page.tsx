@@ -1,13 +1,14 @@
 'use client';
 
-import { LANGUAGES } from '@dms/shared';
 import Link from 'next/link';
-import { CSSProperties } from 'react';
+import { CSSProperties, useEffect, useState } from 'react';
 import { Icon, IconName } from '@/components/Icons';
 import { IdCardSvg } from '@/components/landing/IdCardSvg';
 import { EMBLEM, LandingFooter, LandingHeader } from '@/components/landing/LandingHeader';
 import { LandingKey, useLandingT } from '@/components/landing/landing-i18n';
 import '@/components/landing/landing.css';
+import { poppins } from '@/components/landing/font';
+import { api } from '@/lib/api';
 
 /** Public service tiles. Authenticated routes send signed-out visitors to /login first. */
 const SERVICES: { key: LandingKey; href: string; icon: IconName; color: string; tint: string }[] = [
@@ -19,12 +20,23 @@ const SERVICES: { key: LandingKey; href: string; icon: IconName; color: string; 
   { key: 'services.reports', href: '/reports', icon: 'chart', color: '#475569', tint: '#e5e9ef' },
 ];
 
-/** Facts about the platform, not counts: no public statistics endpoint exists yet. */
-const FACTS: { value: LandingKey; label: LandingKey }[] = [
-  { value: 'impact.languagesValue', label: 'impact.languages' },
-  { value: 'impact.verifyValue', label: 'impact.verify' },
-  { value: 'impact.faydaValue', label: 'impact.fayda' },
-];
+interface PublicStats {
+  registeredDrivers: number;
+  activeLicences: number;
+  activeTintPermits: number;
+}
+
+/** 950 → "950", 12 400 → "12K+", 1 250 000 → "1.2M+". */
+const compact = (n: number) => (n < 1000 ? n.toLocaleString() : n < 1e6 ? `${Math.floor(n / 1000)}K+` : `${(Math.floor(n / 1e5) / 10).toString()}M+`);
+
+/** Live headline figures from GET /public/stats (aggregate counts, cached server-side). */
+function useStats() {
+  const [stats, setStats] = useState<PublicStats | null>(null);
+  useEffect(() => {
+    api<PublicStats>('/public/stats').then(setStats).catch(() => setStats(null));
+  }, []);
+  return stats;
+}
 
 const FEATURES: LandingKey[] = ['features.licensing', 'features.registry', 'features.testing', 'features.tint', 'features.qr'];
 
@@ -59,8 +71,14 @@ function HeroRibbons() {
 
 export default function HomePage() {
   const lt = useLandingT();
+  const stats = useStats();
+  const facts: { value: string; label: LandingKey }[] = [
+    { value: stats ? compact(stats.registeredDrivers) : '—', label: 'impact.drivers' },
+    { value: stats ? compact(stats.activeLicences) : '—', label: 'impact.licences' },
+    { value: '24/7', label: 'impact.secure' },
+  ];
   return (
-    <div className="landing">
+    <div className={`landing ${poppins.variable}`}>
       <LandingHeader />
 
       {/* ───────── Hero ───────── */}
@@ -149,19 +167,13 @@ export default function HomePage() {
             <Icon name="chart" size={20} /> {lt('impact.title')}
           </h3>
           <div className="ld-facts">
-            {FACTS.map(({ value, label }) => (
+            {facts.map(({ value, label }) => (
               <div key={label} className="ld-fact">
-                <b>{lt(value)}</b>
+                <b>{value}</b>
                 <span>{lt(label)}</span>
               </div>
             ))}
           </div>
-          <p className="ld-impact-note">{lt('impact.note')}</p>
-          <ul className="ld-langs" aria-label={lt('impact.languages')}>
-            {LANGUAGES.map((l) => (
-              <li key={l.code}>{l.name}</li>
-            ))}
-          </ul>
         </div>
 
         <div id="features" className="ld-features">

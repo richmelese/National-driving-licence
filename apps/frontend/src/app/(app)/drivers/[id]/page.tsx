@@ -4,9 +4,11 @@ import { CATEGORY_DEFINITIONS, EDUCATION_LABELS, EDUCATION_LEVELS, EducationLeve
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { use, useState } from 'react';
+import { CardCapture } from '@/components/CardCapture';
+import { usePagination } from '@/components/Pagination';
 import { TrainingStatusBar } from '@/components/TrainingStatus';
 import { Badge, ErrorBox, Feedback, Field, formData, useAction, useApi } from '@/components/ui';
-import { api, fmtDate } from '@/lib/api';
+import { api, ApiError, fmtDate } from '@/lib/api';
 import { hasRole, useAuth } from '@/lib/auth';
 
 function CategorySelect() {
@@ -36,6 +38,9 @@ export default function DriverDetail({ params }: { params: Promise<{ id: string 
   const { data: dupResults } = useApi<any[]>(dupQuery ? `/drivers?q=${encodeURIComponent(dupQuery)}` : null);
 
   const [refreshKey, setRefreshKey] = useState(0);
+  const appPage = usePagination(apps.data, { label: 'applications' });
+  const trainingPage = usePagination<any>(d?.trainings, { label: 'trainings' });
+  const penaltyPage = usePagination<any>(d?.penalties, { label: 'offences' });
 
   const post = (path: string, body: object, msg: string) =>
     act.run(async () => {
@@ -116,6 +121,10 @@ export default function DriverDetail({ params }: { params: Promise<{ id: string 
         )}
       </div>
 
+      {hasRole(user, 'LICENSING_OFFICER', 'CARD_PRINTER', 'LICENSING_APPROVER', 'LICENSING_SUPERVISOR', 'REGIONAL_SUPERVISOR') && (
+        <CardCapture d={d} canEdit={hasRole(user, 'LICENSING_OFFICER') && !d.mergedIntoId} onSaved={reload} />
+      )}
+
       <div className="grid cols-2">
         {hasRole(user, 'TRAINING_INSTITUTION') && (
           <div className="card">
@@ -176,20 +185,7 @@ export default function DriverDetail({ params }: { params: Promise<{ id: string 
               Written tests are computer-based from the national question bank: <Link href="/testing">start a written test</Link>. The practical test needs a passed written test,
               a valid learner permit and camera or GPS evidence.
             </p>
-            <form onSubmit={(e) => { const f = formData(e); void post('/licences/tests', { driverId: d.id, category: f.category, type: 'PRACTICAL', score: Number(f.score), passed: f.passed === 'true', evidenceRef: f.evidenceRef, testCentre: f.testCentre }, 'Practical test recorded'); }}>
-              <div className="row">
-                <Field label="Category"><CategorySelect /></Field>
-                <Field label="Score (%)"><input name="score" type="number" min={0} max={100} required /></Field>
-                <Field label="Decision">
-                  <select name="passed" required><option value="true">Passed</option><option value="false">Failed</option></select>
-                </Field>
-              </div>
-              <div className="row">
-                <Field label="Camera / GPS evidence reference"><input name="evidenceRef" required placeholder="GPS:9.03,38.74;CAM:clip-001" /></Field>
-                <Field label="Test centre"><input name="testCentre" /></Field>
-              </div>
-              <button disabled={act.busy}>Save</button>
-            </form>
+            <PracticalForm driverId={d.id} categorySelect={<CategorySelect />} onDone={() => { reload(); setRefreshKey((k) => k + 1); }} />
           </div>
         )}
 
@@ -243,7 +239,7 @@ export default function DriverDetail({ params }: { params: Promise<{ id: string 
           <table>
             <thead><tr><th>Application</th><th>Type</th><th>Categories</th><th>Opened</th><th>Status</th></tr></thead>
             <tbody>
-              {apps.data.map((a) => (
+              {appPage.rows.map((a) => (
                 <tr key={a.id}>
                   <td className="mono"><Link href={`/applications/${a.id}`}>{a.applicationNumber}</Link></td>
                   <td>{a.type.replaceAll('_', ' ').toLowerCase()}</td>
@@ -254,6 +250,7 @@ export default function DriverDetail({ params }: { params: Promise<{ id: string 
               ))}
             </tbody>
           </table>
+          {appPage.pager}
         </div>
       )}
       <div>
@@ -332,7 +329,7 @@ export default function DriverDetail({ params }: { params: Promise<{ id: string 
             <table>
               <thead><tr><th>Category</th><th>Theory</th><th>Practical</th><th>Period</th><th>Instructor / certificate</th></tr></thead>
               <tbody>
-                {d.trainings.map((x: any) => (
+                {trainingPage.rows.map((x: any) => (
                   <tr key={x.id}>
                     <td><strong>{x.category}</strong></td>
                     {!x.theoryHours && !x.practicalHours && x.hours ? (
@@ -352,6 +349,7 @@ export default function DriverDetail({ params }: { params: Promise<{ id: string 
           ) : (
             <p className="muted">No training recorded.</p>
           )}
+          {trainingPage.pager}
           {trainedCategories.length > 0 && hasRole(user, 'TRAINING_INSTITUTION', 'LICENSING_OFFICER', 'EXAMINER', 'MOL_REVIEWER') && (
             <>
               <h3 style={{ marginTop: 12 }}>Hours vs. minimum (Annex 1)</h3>
@@ -378,7 +376,7 @@ export default function DriverDetail({ params }: { params: Promise<{ id: string 
             <table>
               <thead><tr><th>Date</th><th>Offence</th><th>Points</th><th>Source</th></tr></thead>
               <tbody>
-                {d.penalties.map((p: any) => (
+                {penaltyPage.rows.map((p: any) => (
                   <tr key={p.id}>
                     <td>{fmtDate(p.at)}</td>
                     <td>{p.description} {p.serious && <span className="badge bad">serious</span>}</td>
@@ -391,6 +389,7 @@ export default function DriverDetail({ params }: { params: Promise<{ id: string 
           ) : (
             <p className="muted">No offences recorded.</p>
           )}
+          {penaltyPage.pager}
         </div>
         <div className="card">
           <h2>Foreign licences & international permits</h2>
@@ -412,5 +411,84 @@ export default function DriverDetail({ params }: { params: Promise<{ id: string 
         </div>
       )}
     </>
+  );
+}
+
+const PRACTICAL_ERROR_HINT: Record<string, string> = {
+  EXAM_PASS_BELOW_MINIMUM: 'The score is below the pass mark — record a fail or correct the score.',
+  EXAM_NOTES_REQUIRED: 'Remarks are required when recording a fail or an incomplete test.',
+  EXAM_PASS_ALREADY_LOCKED: 'This candidate already has a locked pass for this category.',
+  EXAM_SEPARATION_OF_DUTIES: 'Separation of duties: you cannot grade this candidate.',
+  EXAM_CANDIDATE_INELIGIBLE: 'The candidate is not eligible for the practical test yet.',
+};
+
+/** Manual practical result (examiner): validation errors are shown next to the form. */
+function PracticalForm({ driverId, categorySelect, onDone }: { driverId: string; categorySelect: React.ReactNode; onDone: () => void }) {
+  const act = useAction();
+  const [decision, setDecision] = useState<'PASS' | 'FAIL' | 'INCOMPLETE'>('PASS');
+  const code = act.error instanceof ApiError ? act.error.code : undefined;
+  return (
+    <form
+      onSubmit={(e) => {
+        const f = formData(e);
+        const form = e.currentTarget;
+        void act
+          .run(
+            () =>
+              api('/licences/tests', {
+                body: {
+                  driverId,
+                  category: f.category,
+                  type: 'PRACTICAL',
+                  ...(decision === 'INCOMPLETE' ? { outcome: 'INCOMPLETE', ...(f.score ? { score: Number(f.score) } : {}) } : { score: Number(f.score), passed: decision === 'PASS' }),
+                  evidenceRef: f.evidenceRef,
+                  testCentre: f.testCentre,
+                  remarks: f.remarks,
+                },
+              }),
+            'Practical test recorded',
+          )
+          .then((r) => {
+            if (r) {
+              form.reset();
+              setDecision('PASS');
+              onDone();
+            }
+          });
+      }}
+    >
+      <div className="row">
+        <Field label="Category">{categorySelect}</Field>
+        <Field label={decision === 'INCOMPLETE' ? 'Score (%) — optional' : 'Score (%)'}>
+          <input name="score" type="number" min={0} max={100} required={decision !== 'INCOMPLETE'} />
+        </Field>
+        <Field label="Decision">
+          <select value={decision} onChange={(e) => setDecision(e.target.value as 'PASS' | 'FAIL' | 'INCOMPLETE')}>
+            <option value="PASS">Passed</option>
+            <option value="FAIL">Failed</option>
+            <option value="INCOMPLETE">Incomplete (test could not be completed)</option>
+          </select>
+        </Field>
+      </div>
+      <div className="row">
+        <Field label="Camera / GPS evidence reference"><input name="evidenceRef" required={decision !== 'INCOMPLETE'} placeholder="GPS:9.03,38.74;CAM:clip-001" /></Field>
+        <Field label="Test centre"><input name="testCentre" /></Field>
+      </div>
+      <Field label={decision === 'PASS' ? 'Remarks (optional)' : 'Remarks — required (the candidate receives the reasons)'}>
+        <textarea name="remarks" rows={2} maxLength={1000} required={decision !== 'PASS'} />
+      </Field>
+      {act.error ? (
+        <div className="alert bad" role="alert">
+          {code && PRACTICAL_ERROR_HINT[code] && <strong style={{ display: 'block' }}>{PRACTICAL_ERROR_HINT[code]}</strong>}
+          {act.error instanceof ApiError ? (
+            act.error.details.length > 1 ? <ul style={{ margin: '4px 0 0', paddingLeft: 18 }}>{act.error.details.map((m, i) => <li key={i}>{m}</li>)}</ul> : act.error.details[0]
+          ) : (
+            String(act.error)
+          )}
+        </div>
+      ) : null}
+      {act.message && <div className="alert ok">{act.message}</div>}
+      <button disabled={act.busy}>{act.busy ? 'Saving…' : 'Save'}</button>
+    </form>
   );
 }

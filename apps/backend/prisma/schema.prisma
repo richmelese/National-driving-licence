@@ -217,6 +217,13 @@ model Driver {
   faydaKycAt           DateTime?
   region               String?
   educationLevel       String?
+  /// Card photo (storage key, never exposed to clients) and capture time.
+  photoRef             String?
+  photoCapturedAt      DateTime?
+  /// Holder's captured signature image (storage key) and capture time.
+  signatureRef         String?
+  signatureCapturedAt  DateTime?
+  bloodGroup           String?
   /// Set when this record was merged into another (duplicate resolution); the record is then read-only.
   mergedIntoId         String?
   createdAt            DateTime             @default(now())
@@ -300,8 +307,8 @@ enum TestType {
 }
 
 model TestResult {
-  id           String   @id @default(uuid())
-  driver       Driver   @relation(fields: [driverId], references: [id])
+  id           String      @id @default(uuid())
+  driver       Driver      @relation(fields: [driverId], references: [id])
   driverId     String
   category     String
   type         TestType
@@ -313,7 +320,19 @@ model TestResult {
   evidenceRef  String?
   /// Practical tests: examiner grading sheet { criteria[], criticalFaults[], ... }.
   gradingSheet Json?
-  takenAt      DateTime @default(now())
+  /// PASS / FAIL follow `passed`; INCOMPLETE = practical test abandoned (not a failed attempt, never issues anything).
+  outcome      TestOutcome @default(FAIL)
+  /// Examiner remarks (required on a fail or an incomplete test).
+  remarks      String?
+  takenAt      DateTime    @default(now())
+
+  @@index([driverId, category, type])
+}
+
+enum TestOutcome {
+  PASS
+  FAIL
+  INCOMPLETE
 }
 
 model MedicalResult {
@@ -394,6 +413,9 @@ enum LicenceEventType {
   PENALTY
   RETEST_REQUIRED
   RETEST_CLEARED
+  CARD_PRINTED
+  CARD_COLLECTED
+  CARD_REPRINT_AUTHORIZED
 }
 
 model LicenceEvent {
@@ -1047,7 +1069,11 @@ model LicenceApplication {
   cardVersion        Int?
   printedById        String?
   printedAt          DateTime?
-  cardSerial         String?
+  cardSerial         String?           @unique
+  /// Times a card was printed for this application (kept across reprint overrides).
+  printCount         Int               @default(0)
+  /// Printer / workstation identifier recorded at print time.
+  printerId          String?
   collectedAt        DateTime?
   handedOverById     String?
   handoverNote       String?
@@ -1137,4 +1163,49 @@ model VltMeter {
   active                Boolean  @default(true)
   createdAt             DateTime @default(now())
   updatedAt             DateTime @updatedAt
+}
+
+/// Why a printed (not yet collected) card was spoiled and a reprint authorised.
+enum ReprintReason {
+  PRINT_DEFECT
+  PRINTER_JAM
+  CARD_STOCK_DEFECT
+  DAMAGED_BEFORE_HANDOVER
+  DATA_CORRECTION
+  VERSION_CHANGED
+}
+
+/// Supervisor reprint override: the printed card (old serial + version) is spoiled and one new print is opened.
+model CardReprint {
+  id             String        @id @default(uuid())
+  applicationId  String
+  licenceId      String
+  /// Spoiled card-stock serial: never usable again.
+  oldSerial      String        @unique
+  oldCardVersion Int
+  newCardVersion Int
+  reasonCode     ReprintReason
+  note           String?
+  authorizedById String
+  createdAt      DateTime      @default(now())
+
+  @@index([licenceId])
+  @@index([applicationId])
+}
+
+/// Pre-numbered blank card stock received by a licensing region (serial = prefix + number).
+model CardStockBatch {
+  id           String   @id @default(uuid())
+  region       String
+  /// Upper-case letters/digits/dashes before the running number, e.g. "CS-". Empty when serials are plain numbers.
+  prefix       String   @default("")
+  serialFrom   Int
+  serialTo     Int
+  receivedAt   DateTime @default(now())
+  receivedById String
+  note         String?
+  createdAt    DateTime @default(now())
+
+  @@index([region])
+  @@index([prefix])
 }

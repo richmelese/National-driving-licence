@@ -6,10 +6,13 @@ import { Type } from 'class-transformer';
 import { ArrayMaxSize, ArrayMinSize, IsArray, IsBoolean, IsDateString, IsIn, IsInt, IsNumber, IsOptional, IsString, Matches, Max, MaxLength, Min, MinLength, ValidateIf, ValidateNested } from 'class-validator';
 import { AuthUser, CurrentUser, Roles, userHas } from '../common/auth';
 import { DataCryptoService } from '../common/data-crypto.service';
+import { AppException } from '../common/errors';
 import { NotificationsService } from '../common/notifications.service';
 import { LicencesService } from '../licences/licences.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { TEST_LANGUAGES, LANGUAGE_NAMES } from './question-pool';
+import { assertCandidateEligible, assertNotOwnTest, assertSeparation, attemptNumber, AttemptRow } from './exam-guards';
+import { paged, pageParams } from '../common/paging';
 import { TestingService } from './testing.service';
 
 class CreateSessionDto {
@@ -70,8 +73,12 @@ class GradingSheetDto {
 
 class PracticalResultDto {
   /** Required without a grading sheet; with one it is computed (and must match when sent). */
-  @ValidateIf((o) => !o.gradingSheet || o.score !== undefined) @Type(() => Number) @IsInt() @Min(0) @Max(100) score?: number;
-  @ValidateIf((o) => !o.gradingSheet || o.passed !== undefined) @IsBoolean() passed?: boolean;
+  @ValidateIf((o) => (o.outcome !== 'INCOMPLETE' && !o.gradingSheet) || o.score !== undefined) @Type(() => Number) @IsInt() @Min(0) @Max(100) score?: number;
+  @ValidateIf((o) => (o.outcome !== 'INCOMPLETE' && !o.gradingSheet) || o.passed !== undefined) @IsBoolean() passed?: boolean;
+  /** INCOMPLETE: the test could not be finished (breakdown, weather, candidate unwell); remarks required, not a failed attempt. */
+  @IsOptional() @IsIn(['INCOMPLETE']) outcome?: 'INCOMPLETE';
+  /** Examiner remarks (required on a fail and on an incomplete test). */
+  @IsOptional() @IsString() @MaxLength(1000) remarks?: string;
   @IsOptional() @ValidateNested() @Type(() => GradingSheetDto) gradingSheet?: GradingSheetDto;
   /** Camera recording reference (clip ID from the in-car camera). */
   @IsOptional() @IsString() @MaxLength(200) cameraRef?: string;
@@ -117,7 +124,7 @@ export class TestCentreService {
 
   private async session(id: string) {
     const s = await this.prisma.testSession.findUnique({ where: { id } });
-    if (!s) throw new NotFoundException('Test session not found');
+    if (!s) throw AppException.notFound('EXAM_SESSION_NOT_FOUND', 'Test session not found', { sessionId: id });
     return s;
   }
 
@@ -140,6 +147,17 @@ export class TestCentreService {
 
   private fmt(d: Date) {
     return `${d.toISOString().slice(0, 10)} ${d.toISOString().slice(11, 16)} UTC`;
+  }
+
+  /** Adds attemptNumber to booking rows (prior results of the same driver, category and test type, +1). */
+  private async withAttempts<T extends { driverId: string; category: string; testResultId: string | null }>(rows: T[], typeOf: (r: T) => TestType): Promise<(T & { attemptNumber: number })[]> {
+    if (!rows.length) return [];
+    const results: (AttemptRow & { id: string })[] = await this.prisma.testResult.findMany({
+      where: { driverId: { in: [...new Set(rows.map((r) => r.driverId))] } },
+      select: { id: true, driverId: true, category: true, type: true, outcome: true, takenAt: true },
+    });
+    const byId = new Map(results.map((r) => [r.id, r]));
+    return rows.map((r) => ({ ...r, attemptNumber: attemptNumber(results, { driverId: r.driverId, category: r.category, type: typeOf(r), before: r.testResultId ? byId.get(r.testResultId)?.takenAt ?? null : null }) }));
   }
 
   // ─────────── Sessions (L6) ───────────
@@ -209,7 +227,7 @@ export class TestCentreService {
   async sessionDetail(id: string, actor: AuthUser) {
     const s = await this.session(id);
     if (this.isCentreStaff(actor)) this.assertSameCentre(actor, s.testCentreId);
-    const bookings = await this.prisma.testBooking.findMany({ where: { sessionId: id }, orderBy: { createdAt: 'asc' } });
+    const bookings = await this.withAttempts(await this.prisma.testBooking.findMany({ where: { sessionId: id }, orderBy: { createdAt: 'asc' } }), () => s.type);
     const [drivers, users, results, written] = await Promise.all([
       this.prisma.driver.findMany({ where: { id: { in: bookings.map((b) => b.driverId) } }, select: { id: true, ndin: true, fullName: true, faydaLast4: true, dateOfBirth: true } }),
       this.prisma.user.findMany({ where: { id: { in: bookings.flatMap((b) => [b.examinerId, b.checkedInById]).filter((x): x is string => !!x) } }, select: { id: true, fullName: true } }),
@@ -350,8 +368,9 @@ export class TestCentreService {
     if (seatsTaken >= s.seats) throw new ConflictException('The session is fully booked');
 
     const driver = await this.prisma.driver.findUnique({ where: { id: dto.driverId }, select: { ...DRIVER_SELECT, mergedIntoId: true } });
-    if (!driver) throw new NotFoundException('Driver not found');
-    if (driver.mergedIntoId) throw new BadRequestException('This record was merged into another; book under the surviving record');
+    if (!driver) throw AppException.notFound('EXAM_DRIVER_NOT_FOUND', 'Driver not found', { driverId: dto.driverId });
+    // Merged records and suspended / revoked licences (unless a re-test was ordered) cannot be booked.
+    await assertCandidateEligible(this.prisma, driver.id);
 
     // Applicants book only for themselves; training institutions only for their own trainees.
     if (actor.role === Role.APPLICANT) {
@@ -369,11 +388,11 @@ export class TestCentreService {
       if (!r.training.complete) {
         throw new BadRequestException(`Training for ${category} is not complete (theory ${r.training.theory}/${r.training.minTheoryHours} h, practical ${r.training.practical}/${r.training.minPracticalHours} h); the written test follows training`);
       }
-      if (r.writtenPassed && !r.retestRequired) throw new BadRequestException(`${driver.fullName} has already passed the ${category} written test`);
+      if (r.writtenPassed && !r.retestRequired) throw AppException.conflict('EXAM_PASS_ALREADY_LOCKED', `${driver.fullName} has already passed the ${category} written test`, { driverId: driver.id, category, type: TestType.WRITTEN });
     } else {
       if (!r.writtenPassed) throw new BadRequestException(`The written test for ${category} must be passed before the practical test can be booked`);
       if (!r.learnerPermitValidUntil && !r.retestRequired) throw new BadRequestException(`A valid learner permit for ${category} is required for the practical test`);
-      if (r.practicalPassed && !r.retestRequired) throw new BadRequestException(`${driver.fullName} has already passed the ${category} practical test`);
+      if (r.practicalPassed && !r.retestRequired) throw AppException.conflict('EXAM_PASS_ALREADY_LOCKED', `${driver.fullName} has already passed the ${category} practical test`, { driverId: driver.id, category, type: TestType.PRACTICAL });
     }
 
     const booking = await this.prisma.$transaction(
@@ -413,7 +432,8 @@ export class TestCentreService {
     return this.prisma.testBooking.update({ where: { id }, data: { status: TestBookingStatus.CANCELLED } });
   }
 
-  async bookings(actor: AuthUser, q: { driverId?: string; status?: string }) {
+  /** Bookings in the caller's scope. Filters: status, category, q (NDIN or name). With paged=1: { items, total, page, limit, totalPages }. */
+  async bookings(actor: AuthUser, q: { driverId?: string; status?: string; category?: string; q?: string; page?: string; limit?: string; paged?: string }) {
     const where: Prisma.TestBookingWhereInput = {};
     if (actor.role === Role.APPLICANT) {
       const me = await this.prisma.user.findUnique({ where: { id: actor.id }, select: { driverId: true } });
@@ -423,15 +443,28 @@ export class TestCentreService {
       const trainees = await this.prisma.trainingRecord.findMany({ where: { institutionId: actor.organizationId ?? '-' }, select: { driverId: true }, distinct: ['driverId'] });
       where.driverId = { in: trainees.map((t) => t.driverId) };
     } else if (this.isCentreStaff(actor) && actor.role !== Role.MOL_ADMIN) where.session = { testCentreId: actor.organizationId ?? '-' };
-    else if (actor.role !== Role.MOL_ADMIN) throw new BadRequestException('driverId is required');
+    else if (actor.role !== Role.MOL_ADMIN && q.paged !== '1') throw new BadRequestException('driverId is required');
     if (q.status && q.status in TestBookingStatus) where.status = q.status as TestBookingStatus;
-    const rows = await this.prisma.testBooking.findMany({ where, include: { session: true }, orderBy: { createdAt: 'desc' }, take: 200 });
-    const [drivers, centres, results] = await Promise.all([
+    if (q.category) where.category = q.category;
+    const term = q.q?.trim();
+    if (term) {
+      const found = await this.prisma.driver.findMany({ where: { OR: [{ ndin: { contains: term.toUpperCase() } }, { fullName: { contains: term, mode: 'insensitive' } }] }, select: { id: true }, take: 500 });
+      where.AND = [{ driverId: { in: found.map((d) => d.id) } }];
+    }
+    const isPaged = q.paged === '1';
+    const { page, limit, skip } = pageParams(q.page, q.limit);
+    const [rows, total] = await Promise.all([
+      this.prisma.testBooking.findMany({ where, include: { session: true }, orderBy: { createdAt: 'desc' }, skip: isPaged ? skip : 0, take: isPaged ? limit : 200 }),
+      isPaged ? this.prisma.testBooking.count({ where }) : Promise.resolve(0),
+    ]);
+    const [drivers, centres, results, withAttempts] = await Promise.all([
       this.prisma.driver.findMany({ where: { id: { in: rows.map((r) => r.driverId) } }, select: { id: true, ndin: true, fullName: true } }),
       this.centreNames(rows.map((r) => r.session.testCentreId)),
-      this.prisma.testResult.findMany({ where: { id: { in: rows.map((r) => r.testResultId).filter((x): x is string => !!x) } }, select: { id: true, score: true, passed: true } }),
+      this.prisma.testResult.findMany({ where: { id: { in: rows.map((r) => r.testResultId).filter((x): x is string => !!x) } }, select: { id: true, score: true, passed: true, outcome: true } }),
+      this.withAttempts(rows, (r) => r.session.type),
     ]);
-    return rows.map((r) => ({ ...r, driver: drivers.find((d) => d.id === r.driverId) ?? null, testCentre: centres.get(r.session.testCentreId) ?? null, result: results.find((x) => x.id === r.testResultId) ?? null }));
+    const items = withAttempts.map((r) => ({ ...r, driver: drivers.find((d) => d.id === r.driverId) ?? null, testCentre: centres.get(r.session.testCentreId) ?? null, result: results.find((x) => x.id === r.testResultId) ?? null }));
+    return isPaged ? paged(items, total, page, limit) : items;
   }
 
   // ─────────── Check-in (L7) and CBT ───────────
@@ -455,8 +488,10 @@ export class TestCentreService {
       // Practical sessions: the assigned examiner may check their own candidate in.
       if (!(s.type === TestType.PRACTICAL && userHas(actor, Role.EXAMINER) && booking.examinerId === actor.id)) throw new ForbiddenException('Only the invigilator (or the assigned practical examiner) checks candidates in');
     }
+    await assertSeparation(this.prisma, actor.id, driver.id, 'check in');
     if (booking.status === TestBookingStatus.CHECKED_IN) throw new BadRequestException(`${driver.fullName} is already checked in`);
     if (booking.status !== TestBookingStatus.BOOKED) throw new BadRequestException(`The booking is ${booking.status.toLowerCase().replace('_', ' ')}`);
+    await assertCandidateEligible(this.prisma, driver.id);
     const updated = await this.prisma.testBooking.update({ where: { id: booking.id }, data: { status: TestBookingStatus.CHECKED_IN, checkedInAt: new Date(), checkedInById: actor.id } });
     return { booking: updated, driver, matchedBy };
   }
@@ -466,8 +501,9 @@ export class TestCentreService {
     const b = await this.booking(bookingId);
     this.assertSameCentre(actor, b.session.testCentreId);
     if (b.session.type !== TestType.WRITTEN) throw new BadRequestException('This is a practical test booking');
-    if (b.session.status !== TestSessionStatus.OPEN) throw new BadRequestException(`The session is ${b.session.status.toLowerCase()}; the test can only be started while it is open`);
+    if (b.session.status !== TestSessionStatus.OPEN) throw AppException.badRequest('EXAM_SESSION_NOT_ACTIVE', `The session is ${b.session.status.toLowerCase()}; the test can only be started while it is open`, { sessionId: b.sessionId, status: b.session.status });
     if (b.status !== TestBookingStatus.CHECKED_IN) throw new BadRequestException(b.status === TestBookingStatus.BOOKED ? 'The candidate must be checked in (identity verified) before the test starts' : `The booking is ${b.status.toLowerCase().replace('_', ' ')}`);
+    await assertSeparation(this.prisma, actor.id, b.driverId, 'supervise');
     if (b.writtenSessionId) {
       // Resume after a browser crash or a move to another kiosk: the same questions, answers and deadline.
       const existing = await this.prisma.writtenTestSession.findUnique({ where: { id: b.writtenSessionId } });
@@ -527,6 +563,9 @@ export class TestCentreService {
     if (([TestSessionStatus.CLOSED, TestSessionStatus.CANCELLED] as TestSessionStatus[]).includes(b.session.status)) throw new BadRequestException('The session is no longer running');
     const ex = await this.prisma.user.findUnique({ where: { id: dto.examinerId }, include: { organization: true } });
     if (!ex || !(ex.role === Role.EXAMINER || ex.extraRoles.includes(Role.EXAMINER))) throw new BadRequestException('The selected person is not an examiner');
+    // Separation of duties: neither the examiner nor the manager assigning may be the candidate.
+    assertNotOwnTest(ex.driverId, b.driverId, 'examine');
+    await assertSeparation(this.prisma, actor.id, b.driverId, 'assign an examiner to');
     // Independence (§5.4.2): never an examiner whose organization trained this candidate, nor one who also works for a training institution.
     const conflict = await this.prisma.trainingRecord.findFirst({ where: { driverId: b.driverId, institutionId: ex.organizationId ?? '-' } });
     if (conflict) throw new ConflictException(`Conflict of interest: ${ex.organization?.name ?? 'the examiner\'s organization'} recorded this candidate's training; assign an independent examiner`);
@@ -546,7 +585,7 @@ export class TestCentreService {
       take: 200,
     });
     const drivers = await this.prisma.driver.findMany({ where: { id: { in: rows.map((r) => r.driverId) } }, select: { id: true, ndin: true, fullName: true, faydaLast4: true } });
-    return rows.map((r) => ({ ...r, driver: drivers.find((d) => d.id === r.driverId) ?? null }));
+    return (await this.withAttempts(rows, (r) => r.session.type)).map((r) => ({ ...r, driver: drivers.find((d) => d.id === r.driverId) ?? null }));
   }
 
   /**
@@ -560,15 +599,18 @@ export class TestCentreService {
     if (b.examinerId !== actor.id && actor.role !== Role.MOL_ADMIN) throw new ForbiddenException('Only the examiner assigned by the test centre manager can record this result');
     if (b.session.status !== TestSessionStatus.OPEN) throw new BadRequestException(`The session is ${b.session.status.toLowerCase()}; results are recorded while it is open`);
     if (b.status !== TestBookingStatus.CHECKED_IN) throw new BadRequestException(b.status === TestBookingStatus.BOOKED ? 'The candidate must be checked in before the practical test' : `The booking is ${b.status.toLowerCase().replace('_', ' ')}`);
+    await assertSeparation(this.prisma, actor.id, b.driverId, 'grade');
+    const incomplete = dto.outcome === 'INCOMPLETE';
     const parts: string[] = [];
     if (dto.gpsLat !== undefined && dto.gpsLng !== undefined) parts.push(`GPS:${dto.gpsLat.toFixed(5)},${dto.gpsLng.toFixed(5)}`);
     if (dto.cameraRef?.trim()) parts.push(`CAM:${dto.cameraRef.trim()}`);
     if (dto.evidenceRef?.trim()) parts.push(dto.evidenceRef.trim());
-    if (!parts.length) throw new BadRequestException('Practical tests require camera or GPS evidence');
+    if (!parts.length && !incomplete) throw new BadRequestException('Practical tests require camera or GPS evidence');
+    if (incomplete) parts.push('INCOMPLETE');
     let score = dto.score;
     let passed = dto.passed;
     let sheet: Prisma.InputJsonValue | undefined;
-    if (dto.gradingSheet) {
+    if (dto.gradingSheet && !incomplete) {
       const g = dto.gradingSheet;
       // Every national criterion is scored once, within its maximum.
       const seen = new Set<string>();
@@ -604,18 +646,33 @@ export class TestCentreService {
         gradedAt: new Date().toISOString(),
       } as Prisma.InputJsonValue;
     }
-    if (typeof passed !== 'boolean') throw new BadRequestException('Record the examiner decision (passed)');
-    if (typeof score !== 'number') throw new BadRequestException('Record the score');
+    if (!incomplete && typeof passed !== 'boolean') throw new BadRequestException('Record the examiner decision (passed)');
+    if (!incomplete && typeof score !== 'number') throw new BadRequestException('Record the score');
+    const remarks = dto.gradingSheet?.remarks?.trim() || dto.remarks?.trim() || dto.note?.trim() || undefined;
     const centre = await this.prisma.organization.findUnique({ where: { id: b.session.testCentreId }, select: { name: true } });
-    const recorded = await this.licences.recordTest(
-      { driverId: b.driverId, category: b.category as LicenceCategory, type: TestType.PRACTICAL, score, passed, testCentre: centre?.name, evidenceRef: `BOOKING:${b.id};${parts.join(';')}${sheet ? ';SHEET' : ''}` },
+    // The national checks (pass mark, pass lock, remarks, eligibility, separation) are applied by recordTest;
+    // the grading sheet is stored with the national result it justifies.
+    const result = await this.licences.recordTest(
+      {
+        driverId: b.driverId,
+        category: b.category as LicenceCategory,
+        type: TestType.PRACTICAL,
+        score: score ?? 0,
+        passed: incomplete ? false : passed,
+        outcome: incomplete ? 'INCOMPLETE' : undefined,
+        remarks,
+        testCentre: centre?.name,
+        evidenceRef: `BOOKING:${b.id};${parts.join(';')}${sheet ? ';SHEET' : ''}`,
+        gradingSheet: sheet,
+      },
       actor,
     );
-    // The grading sheet is stored with the national result it justifies.
-    const result = sheet ? await this.prisma.testResult.update({ where: { id: recorded.id }, data: { gradingSheet: sheet } }) : recorded;
     await this.prisma.testBooking.update({ where: { id: b.id }, data: { status: TestBookingStatus.COMPLETED, testResultId: result.id } });
     const driver = await this.prisma.driver.findUnique({ where: { id: b.driverId }, select: { phone: true } });
-    await this.notifications.sms(driver?.phone, `Practical test ${b.category}: ${result.passed ? 'PASSED' : 'NOT PASSED'} (score ${result.score}).${result.passed ? ' You may now apply for your licence.' : ' You may book a re-test.'}`, { entity: 'TestResult', entityId: result.id });
+    const sms = incomplete
+      ? `Practical test ${b.category} could not be completed: ${remarks}. This does not count as a failed attempt; please book another session.`
+      : `Practical test ${b.category}: ${result.passed ? 'PASSED' : 'NOT PASSED'} (score ${result.score}).${result.passed ? ' You may now apply for your licence.' : ' You may book a re-test.'}`;
+    await this.notifications.sms(driver?.phone, sms, { entity: 'TestResult', entityId: result.id });
     return result;
   }
 
@@ -765,14 +822,15 @@ export class TestCentreController {
   @Roles(...BOOKERS, Role.INVIGILATOR, ...OVERSIGHT)
   @Get('test-centre/readiness')
   readiness(@Query('driverId') driverId: string, @Query('category') category: string) {
-    if (!driverId || !(LICENCE_CATEGORIES as readonly string[]).includes(category)) throw new BadRequestException('driverId and category are required');
+    if (!driverId) throw new BadRequestException('driverId and category are required');
+    if (!(LICENCE_CATEGORIES as readonly string[]).includes(category)) throw AppException.badRequest('EXAM_CATEGORY_NOT_FOUND', 'driverId and category are required', { category: category ?? null });
     return this.tc.readiness(driverId, category as LicenceCategory);
   }
 
   @Roles(...BOOKERS, ...CENTRE_STAFF, ...OVERSIGHT)
   @Get('test-bookings')
-  bookings(@CurrentUser() u: AuthUser, @Query('driverId') driverId?: string, @Query('status') status?: string) {
-    return this.tc.bookings(u, { driverId, status });
+  bookings(@CurrentUser() u: AuthUser, @Query() q: Record<string, string>) {
+    return this.tc.bookings(u, { driverId: q.driverId, status: q.status, category: q.category, q: q.q, page: q.page, limit: q.limit, paged: q.paged });
   }
 
   @Roles(...BOOKERS)

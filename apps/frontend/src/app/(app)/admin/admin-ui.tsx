@@ -54,20 +54,6 @@ export function Search({ value, onChange, placeholder }: { value: string; onChan
   );
 }
 
-/** Client-side pager. */
-export function Pager({ page, pages, total, onPage }: { page: number; pages: number; total: number; onPage: (p: number) => void }) {
-  if (pages <= 1) return <div className="pager muted">{total} {total === 1 ? 'record' : 'records'}</div>;
-  return (
-    <div className="pager">
-      <span className="muted">{total} records · page {page + 1} of {pages}</span>
-      <button className="secondary" disabled={page === 0} onClick={() => onPage(page - 1)}>Previous</button>
-      <button className="secondary" disabled={page >= pages - 1} onClick={() => onPage(page + 1)}>Next</button>
-    </div>
-  );
-}
-
-export const paginate = <T,>(rows: T[], page: number, size = 25) => ({ rows: rows.slice(page * size, page * size + size), pages: Math.max(1, Math.ceil(rows.length / size)) });
-
 export const initials = (name: string) => name.split(/\s+/).filter(Boolean).slice(0, 2).map((p) => p[0]!.toUpperCase()).join('');
 
 export const ago = (d?: string | null) => {

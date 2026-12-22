@@ -2,10 +2,11 @@
 
 import { REGIONS } from '@dms/shared';
 import { useMemo, useState } from 'react';
+import { usePagination } from '@/components/Pagination';
 import { Badge, ErrorBox, Field, formData, useAction } from '@/components/ui';
 import { api, fmtDate } from '@/lib/api';
 import { useI18n } from '@/lib/i18n';
-import { Drawer, Kpi, Pager, Search, downloadCsv, paginate } from './admin-ui';
+import { Drawer, Kpi, Search, downloadCsv } from './admin-ui';
 
 export const ORG_TYPES = [
   'MINISTRY', 'REGIONAL_BUREAU', 'LICENSING_AUTHORITY', 'TRAINING_INSTITUTION', 'TEST_CENTRE', 'HEALTH_FACILITY',
@@ -18,7 +19,6 @@ export function OrgsTab({ orgs, act }: { orgs: { data: any[] | null; error: unkn
   const { t } = useI18n();
   const [q, setQ] = useState('');
   const [type, setType] = useState('');
-  const [page, setPage] = useState(0);
   const [panel, setPanel] = useState<null | { org?: any }>(null);
   const all = orgs.data ?? [];
 
@@ -26,7 +26,7 @@ export function OrgsTab({ orgs, act }: { orgs: { data: any[] | null; error: unkn
     const s = q.trim().toLowerCase();
     return all.filter((o) => (!type || o.type === type) && (!s || `${o.name} ${o.region ?? ''} ${o.registrationNumber ?? ''} ${o.accreditationNo ?? ''}`.toLowerCase().includes(s)));
   }, [all, q, type]);
-  const { rows, pages } = paginate(filtered, page);
+  const { rows, pager, setPage } = usePagination(filtered, { label: 'organizations' });
   const soon = Date.now() + 60 * 864e5;
 
   const save = (body: Record<string, unknown>) =>
@@ -101,7 +101,7 @@ export function OrgsTab({ orgs, act }: { orgs: { data: any[] | null; error: unkn
             </tbody>
           </table>
         )}
-        <Pager page={page} pages={pages} total={filtered.length} onPage={setPage} />
+        {pager}
         <p className="muted" style={{ marginTop: 10 }}>Accreditation numbers and validity are managed on the Institutions &amp; accreditation page.</p>
       </div>
 

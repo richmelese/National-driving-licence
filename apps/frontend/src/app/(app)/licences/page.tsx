@@ -3,13 +3,19 @@
 import { EDUCATION_LABELS, EducationLevel } from '@dms/shared';
 import Link from 'next/link';
 import { useState } from 'react';
+import { useServerPagination } from '@/components/Pagination';
 import { Badge, ErrorBox, useApi } from '@/components/ui';
 import { useI18n } from '@/lib/i18n';
 
 export default function LicencesPage() {
   const { t } = useI18n();
   const [status, setStatus] = useState('');
-  const { data, error } = useApi<any[]>(`/licences${status ? `?status=${status}` : ''}`);
+  const [q, setQ] = useState('');
+  const [query, setQuery] = useState('');
+  const pg = useServerPagination(25);
+  const { data, error, loading } = useApi<{ items: any[]; total: number }>(
+    `/licences?paged=1&skip=${pg.skip}&take=${pg.take}${status ? `&status=${status}` : ''}${query ? `&q=${encodeURIComponent(query)}` : ''}`,
+  );
   const { data: master } = useApi<any>('/licences/master-data');
 
   return (
@@ -18,22 +24,47 @@ export default function LicencesPage() {
       <p className="sub">One card per person, carrying every category and code. To issue a category, open the driver record.</p>
 
       <div className="card">
-        <div className="row">
+        <form
+          className="row"
+          onSubmit={(e) => {
+            e.preventDefault();
+            setQuery(q.trim());
+            pg.reset();
+          }}
+        >
+          <div className="field">
+            <label>Licence number, NDIN or holder name</label>
+            <input value={q} onChange={(e) => setQ(e.target.value)} />
+          </div>
           <div className="field" style={{ maxWidth: 220 }}>
             <label>{t('status')}</label>
-            <select value={status} onChange={(e) => setStatus(e.target.value)}>
+            <select
+              value={status}
+              onChange={(e) => {
+                setStatus(e.target.value);
+                pg.reset();
+              }}
+            >
               <option value="">All</option>
               {['ACTIVE', 'SUSPENDED', 'REVOKED', 'EXPIRED'].map((s) => <option key={s}>{s}</option>)}
             </select>
           </div>
-        </div>
+          <div className="field" style={{ flex: 0 }}>
+            <button>{t('search')}</button>
+          </div>
+        </form>
         <ErrorBox error={error} />
-        <table>
+        <table style={{ opacity: loading ? 0.55 : 1, transition: 'opacity .15s' }}>
           <thead>
             <tr><th>Licence</th><th>Holder</th><th>NDIN</th><th>Categories</th><th>Region</th><th>{t('status')}</th></tr>
           </thead>
           <tbody>
-            {data?.map((l) => (
+            {data && !data.items.length && (
+              <tr>
+                <td colSpan={6} className="muted">No licences found.</td>
+              </tr>
+            )}
+            {data?.items.map((l) => (
               <tr key={l.id}>
                 <td className="mono"><Link href={`/licences/${l.id}`}>{l.licenceNumber}</Link></td>
                 <td>{l.driver.fullName}</td>
@@ -45,6 +76,7 @@ export default function LicencesPage() {
             ))}
           </tbody>
         </table>
+        {data && pg.pager(data.total, 'licences')}
       </div>
 
       {master && (

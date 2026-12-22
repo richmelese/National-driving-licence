@@ -17,8 +17,15 @@ WORKDIR /app/apps/backend
 CMD ["npx", "prisma", "migrate", "deploy"]
 
 FROM node:22-alpine AS runtime
-RUN apk add --no-cache openssl tini
-ENV NODE_ENV=production
+# Chromium renders the licence card PDF (puppeteer-core). Card fonts are embedded from assets/card;
+# Liberation fonts are only the Latin fallback.
+RUN apk add --no-cache openssl tini chromium nss freetype harfbuzz ca-certificates font-liberation
+ENV NODE_ENV=production \
+    CHROME_PATH=/usr/bin/chromium-browser \
+    PUPPETEER_NO_SANDBOX=true \
+    XDG_CONFIG_HOME=/tmp/.chromium \
+    XDG_CACHE_HOME=/tmp/.chromium \
+    STORAGE_DIR=/app/apps/backend/storage
 WORKDIR /app
 COPY package.json package-lock.json ./
 COPY packages/shared/package.json packages/shared/
@@ -30,8 +37,9 @@ COPY --from=build /app/node_modules/.prisma node_modules/.prisma
 COPY --from=build /app/apps/backend/dist apps/backend/dist
 COPY --from=build /app/apps/backend/prisma/schema.prisma apps/backend/prisma/schema.prisma
 COPY apps/backend/scripts apps/backend/scripts
+COPY apps/backend/assets apps/backend/assets
 WORKDIR /app/apps/backend
-RUN mkdir -p keys && chown -R node:node keys
+RUN mkdir -p keys storage && chown -R node:node keys storage
 USER node
 EXPOSE 4500
 HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 \

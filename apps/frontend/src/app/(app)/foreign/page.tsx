@@ -5,6 +5,7 @@ import { useRouter } from 'next/navigation';
 import { useState } from 'react';
 import { DriverPicker, PickedDriver } from '@/components/DriverPicker';
 import { Icon } from '@/components/Icons';
+import { usePagination } from '@/components/Pagination';
 import { Badge, ErrorBox, Feedback, Field, formData, useAction, useApi } from '@/components/ui';
 import { api, fmtDate } from '@/lib/api';
 import { hasRole, useAuth } from '@/lib/auth';
@@ -22,6 +23,8 @@ export default function ForeignPage() {
   const [status, setStatus] = useState('');
   const list = useApi<any[]>(canList ? `/foreign-licences${status ? `?status=${status}` : ''}` : null);
   const idps = useApi<any[]>(canSeeIdp ? '/foreign-licences/idp' : null);
+  const listPage = usePagination(list.data, { label: 'foreign licences' });
+  const idpPage = usePagination(idps.data, { label: 'permits' });
 
   // Register form
   const reg = useAction();
@@ -224,7 +227,7 @@ export default function ForeignPage() {
                   </tr>
                 </thead>
                 <tbody>
-                  {list.data.map((r) => {
+                  {listPage.rows.map((r) => {
                     const expired = new Date(r.expiresAt) < new Date();
                     return (
                       <tr key={r.id}>
@@ -278,6 +281,7 @@ export default function ForeignPage() {
               </table>
             </div>
           )}
+          {listPage.pager}
         </div>
       )}
 
@@ -390,7 +394,7 @@ export default function ForeignPage() {
                   </tr>
                 </thead>
                 <tbody>
-                  {idps.data.map((p) => (
+                  {idpPage.rows.map((p) => (
                     <tr key={p.id}>
                       <td className="mono">{p.permitNumber}</td>
                       <td>
@@ -407,6 +411,7 @@ export default function ForeignPage() {
                 </tbody>
               </table>
             )}
+            {idpPage.pager}
           </div>
         )}
       </div>

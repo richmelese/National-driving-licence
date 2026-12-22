@@ -5,6 +5,7 @@ import { LICENCE_CATEGORIES, LicenceCategory } from '@dms/shared';
 import { Type } from 'class-transformer';
 import { IsArray, IsBoolean, IsIn, IsInt, IsOptional, IsString, Max, MaxLength, Min, ValidateIf } from 'class-validator';
 import { AuthUser, CurrentUser, Roles } from '../common/auth';
+import { AssessmentsController, AssessmentsService } from './assessments';
 import { LicencesModule } from '../licences/licences.module';
 import { QuestionBankController, QuestionBankService } from './question-bank';
 import { QuestionTopicsController, QuestionTopicsService } from './question-topics';
@@ -44,8 +45,8 @@ export class TestingController {
 
   @Roles(Role.EXAMINER, Role.INVIGILATOR, Role.TEST_CENTRE_MANAGER, Role.LICENSING_OFFICER, Role.MOL_REVIEWER)
   @Get('written-tests')
-  sessions(@CurrentUser() u: AuthUser, @Query('driverId') driverId?: string) {
-    return this.testing.sessions(u, driverId);
+  sessions(@CurrentUser() u: AuthUser, @Query() q: Record<string, string>) {
+    return this.testing.sessions(u, { driverId: q.driverId, status: q.status, category: q.category, q: q.q, page: q.page, limit: q.limit, paged: q.paged });
   }
 
   /** Walk-in CBT started by a licensed examiner (compatibility). Scheduled tests: POST /test-bookings/:id/start-cbt (invigilator). */
@@ -97,8 +98,8 @@ export class TestingController {
 
 @Module({
   imports: [LicencesModule],
-  controllers: [TestingController, QuestionBankController, QuestionTopicsController, TestCentreController],
-  providers: [TestingService, QuestionBankService, QuestionTopicsService, TestCentreService],
+  controllers: [TestingController, QuestionBankController, QuestionTopicsController, TestCentreController, AssessmentsController],
+  providers: [TestingService, QuestionBankService, QuestionTopicsService, TestCentreService, AssessmentsService],
   exports: [TestingService],
 })
 export class TestingModule {}

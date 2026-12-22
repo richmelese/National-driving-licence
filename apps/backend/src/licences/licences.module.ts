@@ -69,9 +69,9 @@ export class LicencesController {
 
   @Roles(...LICENCE_READERS, Role.TRAFFIC_POLICE)
   @Get()
-  list(@CurrentUser() u: AuthUser, @Query('status') status?: LicenceStatus, @Query('region') region?: string, @Query('skip') skip?: string, @Query('take') take?: string) {
+  list(@CurrentUser() u: AuthUser, @Query('status') status?: LicenceStatus, @Query('region') region?: string, @Query('skip') skip?: string, @Query('take') take?: string, @Query('paged') paged?: string, @Query('q') q?: string) {
     // Federated model (§1): regional staff see their own region; national roles see all.
-    return this.licences.list({ status, region: scopedRegion(u, region), skip: Number(skip) || 0, take: Number(take) || 50 });
+    return this.licences.list({ status, region: scopedRegion(u, region), skip: Math.max(0, Number(skip) || 0), take: Math.max(1, Number(take) || 50), paged: paged === '1', q });
   }
 
   @Roles(...LICENCE_READERS)

@@ -1,5 +1,6 @@
 'use client';
 
+import { usePagination } from '@/components/Pagination';
 import { Feedback, Field, formData, useAction, useApi } from '@/components/ui';
 import { api, fmtDate } from '@/lib/api';
 
@@ -13,6 +14,7 @@ export function MetersCard({ ministry = false, title = 'VLT meter register' }: {
   const { data: orgs } = useApi<any[]>(ministry ? '/meters/organizations' : null);
   const act = useAction();
   const measuringOrgs = orgs ?? [];
+  const { rows, pager } = usePagination(meters, { label: 'meters' });
 
   return (
     <div className="card">
@@ -26,7 +28,7 @@ export function MetersCard({ ministry = false, title = 'VLT meter register' }: {
           <tr><th>Serial</th>{ministry && <th>Organization</th>}<th>Model</th><th>Calibrated</th><th>Valid until</th><th>NMI certificate</th><th>Status</th><th /></tr>
         </thead>
         <tbody>
-          {meters?.map((m) => (
+          {rows.map((m) => (
             <tr key={m.id}>
               <td className="mono">{m.serialNumber}</td>
               {ministry && <td>{m.organizationName}</td>}
@@ -45,6 +47,7 @@ export function MetersCard({ ministry = false, title = 'VLT meter register' }: {
           {meters?.length === 0 && <tr><td colSpan={8} className="muted">No meters registered yet.</td></tr>}
         </tbody>
       </table>
+      {pager}
       <h3>Register a meter or record its recalibration</h3>
       <form
         onSubmit={(e) => {

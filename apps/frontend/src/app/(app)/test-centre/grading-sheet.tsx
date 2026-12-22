@@ -2,9 +2,10 @@
 
 import { PRACTICAL_CRITERIA, PRACTICAL_CRITICAL_FAULTS, PRACTICAL_PASS_MARK, scorePracticalSheet } from '@dms/shared';
 import { useMemo, useState } from 'react';
+import { AttemptBadge, OutcomeBadge } from '@/components/ExamBadges';
 import { Icon } from '@/components/Icons';
-import { ErrorBox, Field, useAction } from '@/components/ui';
-import { api } from '@/lib/api';
+import { ErrorBox, Field, useAction, useApi } from '@/components/ui';
+import { api, ApiError, fmtDate } from '@/lib/api';
 import { fmtDateTime } from './parts';
 
 export interface GradingSheet {
@@ -24,6 +25,7 @@ export interface SheetResult {
   id: string;
   score: number;
   passed: boolean;
+  outcome?: 'PASS' | 'FAIL' | 'INCOMPLETE' | null;
   evidenceRef?: string | null;
   takenAt?: string;
   gradingSheet?: GradingSheet | null;
@@ -31,9 +33,60 @@ export interface SheetResult {
 
 interface Candidate {
   id: string;
+  driverId?: string;
   category: string;
-  driver: { fullName: string; ndin: string } | null;
+  attemptNumber?: number | null;
+  driver: { id?: string; fullName: string; ndin: string } | null;
   session?: { startsAt: string; room: string | null };
+}
+
+interface ProgressRecord {
+  outcome: 'PASS' | 'FAIL' | 'INCOMPLETE';
+  score: number | null;
+  passMark: number | null;
+  at: string;
+}
+interface ProgressRow {
+  driver: { id: string; ndin: string };
+  category: string;
+  theory: ProgressRecord | null;
+  practical: ProgressRecord | null;
+  attempts: { written: number; practical: number };
+}
+
+/** The candidate's theory / practical standing in this category (from the assessments ledger, when the server has it). */
+function CandidateProgress({ booking }: { booking: Candidate }) {
+  const ndin = booking.driver?.ndin;
+  const { data, error } = useApi<{ items: ProgressRow[] } | ProgressRow[]>(ndin ? `/assessments?q=${encodeURIComponent(ndin)}&category=${booking.category}&limit=5` : null);
+  if (error instanceof ApiError && error.status === 404) return null; // older server: no ledger
+  const rows = Array.isArray(data) ? data : data?.items ?? [];
+  const row = rows.find((r) => r.category === booking.category && (r.driver.ndin === ndin || r.driver.id === (booking.driverId ?? booking.driver?.id))) ?? null;
+  const cell = (label: string, r: ProgressRecord | null) => (
+    <div style={{ flex: 1, minWidth: 180, border: '1px solid var(--line)', borderRadius: 10, padding: '8px 12px' }}>
+      <div className="muted" style={{ fontSize: 11.5, fontWeight: 600, textTransform: 'uppercase', letterSpacing: 0.4 }}>{label}</div>
+      {r ? (
+        <div style={{ marginTop: 3 }}>
+          <OutcomeBadge value={r.outcome} /> {r.score != null && <b>{r.score}%</b>} <span className="muted">· {fmtDate(r.at)}</span>
+        </div>
+      ) : (
+        <div className="muted" style={{ marginTop: 3 }}>{data ? 'Not recorded yet' : 'Loading…'}</div>
+      )}
+    </div>
+  );
+  return (
+    <>
+      <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', marginBottom: 10 }}>
+        {cell('Theory (written)', row?.theory ?? null)}
+        {cell('Practical', row?.practical ?? null)}
+      </div>
+      {row?.practical?.outcome === 'PASS' && (
+        <div className="alert bad">
+          This candidate already has a locked practical pass for {booking.category}. Another pass will be rejected.
+        </div>
+      )}
+      {row && row.theory?.outcome !== 'PASS' && <div className="alert">No passed theory test on record for {booking.category}; the server will reject the practical result.</div>}
+    </>
+  );
 }
 
 const PRINT_CSS = `@media print {
@@ -43,7 +96,17 @@ const PRINT_CSS = `@media print {
   .no-print { display: none !important; }
 }`;
 
-function Verdict({ score, passed, criticalFault }: { score: number; passed: boolean; criticalFault: boolean }) {
+function Verdict({ score, passed, criticalFault, incomplete }: { score: number; passed: boolean; criticalFault: boolean; incomplete?: boolean }) {
+  if (incomplete)
+    return (
+      <div style={{ display: 'flex', alignItems: 'center', gap: 16, padding: '14px 18px', borderRadius: 12, background: 'var(--warn-bg)', color: 'var(--warn)', border: '2px solid var(--warn)' }}>
+        <Icon name="alert" size={30} />
+        <div>
+          <div style={{ fontSize: 22, fontWeight: 800 }}>INCOMPLETE</div>
+          <div style={{ fontSize: 13 }}>The test could not be completed. Not counted as a failed attempt; the reason is required in the remarks.</div>
+        </div>
+      </div>
+    );
   return (
     <div
       style={{
@@ -79,13 +142,14 @@ export function GradingSheetForm({ booking, onClose, onDone }: { booking: Candid
   const [cameraRef, setCameraRef] = useState('');
   const [gps, setGps] = useState<{ lat: number; lng: number } | null>(null);
   const [gpsErr, setGpsErr] = useState<string | null>(null);
+  const [incomplete, setIncomplete] = useState(false);
   const save = useAction();
 
   const live = useMemo(() => scorePracticalSheet(PRACTICAL_CRITERIA.map((c) => ({ points: points[c.code] ?? 0, maxPoints: c.maxPoints })), faults), [points, faults]);
   const maxTotal = PRACTICAL_CRITERIA.reduce((a, c) => a + c.maxPoints, 0);
   const gotTotal = PRACTICAL_CRITERIA.reduce((a, c) => a + (points[c.code] ?? 0), 0);
   const hasEvidence = !!cameraRef.trim() || !!gps;
-  const needsRemarks = !live.passed && !remarks.trim();
+  const needsRemarks = (incomplete || !live.passed) && !remarks.trim();
 
   const locate = () => {
     setGpsErr(null);
@@ -99,21 +163,23 @@ export function GradingSheetForm({ booking, onClose, onDone }: { booking: Candid
 
   const submit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!window.confirm(`Record ${live.passed ? 'PASS' : 'FAIL'} (${live.score}%) for ${booking.driver?.fullName}? The result and the grading sheet go to the national database and cannot be changed.`)) return;
+    const what = incomplete ? 'INCOMPLETE' : `${live.passed ? 'PASS' : 'FAIL'} (${live.score}%)`;
+    if (!window.confirm(`Record ${what} for ${booking.driver?.fullName}? The result goes to the national database and cannot be changed.`)) return;
     void save.run(async () => {
+      const evidence = { cameraRef: cameraRef.trim() || undefined, gpsLat: gps?.lat, gpsLng: gps?.lng };
       const r = await api<SheetResult>(`/test-bookings/${booking.id}/practical-result`, {
-        body: {
-          gradingSheet: {
-            criteria: PRACTICAL_CRITERIA.map((c) => ({ code: c.code, points: points[c.code] ?? 0, ...(notes[c.code]?.trim() ? { note: notes[c.code].trim() } : {}) })),
-            criticalFaults: faults,
-            remarks: remarks.trim() || undefined,
-            durationMinutes: duration ? Number(duration) : undefined,
-            vehiclePlate: plate.trim() || undefined,
-          },
-          cameraRef: cameraRef.trim() || undefined,
-          gpsLat: gps?.lat,
-          gpsLng: gps?.lng,
-        },
+        body: incomplete
+          ? { outcome: 'INCOMPLETE', remarks: remarks.trim(), ...evidence }
+          : {
+              gradingSheet: {
+                criteria: PRACTICAL_CRITERIA.map((c) => ({ code: c.code, points: points[c.code] ?? 0, ...(notes[c.code]?.trim() ? { note: notes[c.code].trim() } : {}) })),
+                criticalFaults: faults,
+                remarks: remarks.trim() || undefined,
+                durationMinutes: duration ? Number(duration) : undefined,
+                vehiclePlate: plate.trim() || undefined,
+              },
+              ...evidence,
+            },
       });
       onDone(r);
       return r;
@@ -123,8 +189,8 @@ export function GradingSheetForm({ booking, onClose, onDone }: { booking: Candid
   return (
     <div className="card" style={{ borderColor: 'var(--brand)', borderWidth: 2 }}>
       <div className="card-head">
-        <h2>
-          Practical grading sheet — {booking.driver?.fullName} ({booking.category})
+        <h2 style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+          Practical grading sheet — {booking.driver?.fullName} ({booking.category}) <AttemptBadge attempt={booking.attemptNumber} />
         </h2>
         <button type="button" className="secondary" onClick={onClose} aria-label="Close">
           <Icon name="x" size={14} />
@@ -133,12 +199,24 @@ export function GradingSheetForm({ booking, onClose, onDone }: { booking: Candid
       <div className="muted" style={{ marginTop: -6, marginBottom: 12 }}>
         <span className="mono">{booking.driver?.ndin}</span>
         {booking.session && <> · {fmtDateTime(booking.session.startsAt)}{booking.session.room && <> · {booking.session.room}</>}</>}
+        {booking.attemptNumber ? <> · attempt {booking.attemptNumber}</> : null}
       </div>
+      <CandidateProgress booking={booking} />
       <ErrorBox error={save.error} />
       <form onSubmit={submit}>
-        <div style={{ position: 'sticky', top: 0, zIndex: 2, background: 'var(--panel)', paddingBottom: 10 }}>
-          <Verdict score={live.score} passed={live.passed} criticalFault={live.criticalFault} />
+        <div role="radiogroup" aria-label="Result type" style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginBottom: 10 }}>
+          <label className={`chip${!incomplete ? ' on' : ''}`} style={{ cursor: 'pointer' }}>
+            <input type="radio" name="kind" checked={!incomplete} onChange={() => setIncomplete(false)} style={{ display: 'none' }} /> Graded on the sheet (pass / fail)
+          </label>
+          <label className={`chip${incomplete ? ' on' : ''}`} style={{ cursor: 'pointer' }}>
+            <input type="radio" name="kind" checked={incomplete} onChange={() => setIncomplete(true)} style={{ display: 'none' }} /> Incomplete (test could not be completed)
+          </label>
         </div>
+        <div style={{ position: 'sticky', top: 0, zIndex: 2, background: 'var(--panel)', paddingBottom: 10 }}>
+          <Verdict score={live.score} passed={live.passed} criticalFault={live.criticalFault} incomplete={incomplete} />
+        </div>
+        {!incomplete && (
+          <>
 
         <h3 style={{ margin: '14px 0 6px' }}>Assessment criteria</h3>
         <table>
@@ -224,6 +302,10 @@ export function GradingSheetForm({ booking, onClose, onDone }: { booking: Candid
           })}
         </div>
 
+          </>
+        )}
+
+        {!incomplete && (
         <div className="row" style={{ marginTop: 14 }}>
           <Field label="Vehicle plate">
             <input value={plate} onChange={(e) => setPlate(e.target.value)} placeholder="e.g. AA 3-12345" maxLength={80} />
@@ -232,7 +314,8 @@ export function GradingSheetForm({ booking, onClose, onDone }: { booking: Candid
             <input type="number" min={0} max={600} value={duration} onChange={(e) => setDuration(e.target.value)} />
           </Field>
         </div>
-        <Field label={`Remarks${!live.passed ? ' — required: the reasons for the failure are sent to the candidate' : ' (optional)'}`}>
+        )}
+        <Field label={`Remarks${incomplete ? ' — required: why the test could not be completed' : !live.passed ? ' — required: the reasons for the failure are sent to the candidate' : ' (optional)'}`}>
           <textarea value={remarks} onChange={(e) => setRemarks(e.target.value)} rows={3} maxLength={1000} style={needsRemarks ? { borderColor: 'var(--bad)' } : undefined} />
         </Field>
 
@@ -251,9 +334,14 @@ export function GradingSheetForm({ booking, onClose, onDone }: { booking: Candid
           </Field>
         </div>
         {gpsErr && <div className="alert bad">{gpsErr}</div>}
-        <p className="muted" style={{ fontSize: 12 }}>Camera or GPS evidence is mandatory. The score and the decision are computed from the sheet by the server.</p>
-        <button disabled={save.busy || !hasEvidence || needsRemarks}>{save.busy ? 'Saving…' : `Record ${live.passed ? 'PASS' : 'FAIL'} — ${live.score}%`}</button>
-        {!hasEvidence && <span className="muted" style={{ marginLeft: 10 }}>Add camera or GPS evidence first.</span>}
+        <p className="muted" style={{ fontSize: 12 }}>
+          {incomplete ? 'Evidence is optional for an incomplete test.' : 'Camera or GPS evidence is mandatory. The score and the decision are computed from the sheet by the server.'}
+        </p>
+        <button disabled={save.busy || (!incomplete && !hasEvidence) || needsRemarks}>
+          {save.busy ? 'Saving…' : incomplete ? 'Record INCOMPLETE' : `Record ${live.passed ? 'PASS' : 'FAIL'} — ${live.score}%`}
+        </button>
+        {!incomplete && !hasEvidence && <span className="muted" style={{ marginLeft: 10 }}>Add camera or GPS evidence first.</span>}
+        {hasEvidence && needsRemarks && <span className="muted" style={{ marginLeft: 10 }}>Remarks are required.</span>}
       </form>
     </div>
   );
@@ -284,7 +372,7 @@ export function GradingSheetCard({ result, candidate, onClose }: { result: Sheet
         {g?.vehiclePlate && <> · vehicle {g.vehiclePlate}</>}
         {g?.durationMinutes ? <> · {g.durationMinutes} min</> : null}
       </div>
-      <Verdict score={result.score} passed={result.passed} criticalFault={!!g?.criticalFault} />
+      <Verdict score={result.score} passed={result.passed} criticalFault={!!g?.criticalFault} incomplete={result.outcome === 'INCOMPLETE' || !!result.evidenceRef?.includes('INCOMPLETE')} />
       {g ? (
         <>
           <table style={{ marginTop: 14 }}>

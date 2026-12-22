@@ -2,9 +2,12 @@
 
 import { GLASS_POSITIONS } from '@dms/shared';
 import { use, useState } from 'react';
+import { usePagination } from '@/components/Pagination';
 import { Badge, ErrorBox, Feedback, Field, formData, useAction, useApi } from '@/components/ui';
 import { api, fmtDate } from '@/lib/api';
+import { Icon } from '@/components/Icons';
 import { hasRole, useAuth } from '@/lib/auth';
+import { printCertificate, printSticker } from './certificate-print';
 
 /** Tint permit file: shows the workflow and the action available to the signed-in role at the current step. */
 export default function TintDetail({ params }: { params: Promise<{ id: string }> }) {
@@ -17,6 +20,7 @@ export default function TintDetail({ params }: { params: Promise<{ id: string }>
   const [measure, setMeasure] = useState<any>(null);
   const isMeasurer = hasRole(user, 'TINT_INSTALLER', 'INSPECTION_STATION');
   const { data: meters } = useApi<any[]>(isMeasurer ? '/meters' : null);
+  const { rows: measurementRows, pager: measurementPager } = usePagination<any>(p?.measurements, { label: 'measurements' });
 
   const post = (path: string, body: object, msg: string) =>
     act.run(async () => {
@@ -251,6 +255,15 @@ export default function TintDetail({ params }: { params: Promise<{ id: string }>
                 <p>Holder {cert.holder.fullName} · Fayda ••••{cert.holder.faydaLast4 ?? '—'}</p>
                 <p>Valid until {fmtDate(cert.expiresAt)}</p>
                 <a href={cert.verificationUrl} target="_blank">Open verification page</a>
+                <div className="row" style={{ gap: 8, marginTop: 12 }}>
+                  <button type="button" onClick={() => printCertificate(cert)}>
+                    <Icon name="card" size={16} /> Print certificate (A5)
+                  </button>
+                  <button type="button" className="secondary" onClick={() => printSticker(cert)}>
+                    <Icon name="qr" size={16} /> Print windscreen sticker
+                  </button>
+                </div>
+                <p className="muted" style={{ fontSize: 12.5, marginTop: 8 }}>Print the sticker on tamper-evident security film (85 × 85 mm, actual size). Both carry the same signed QR, so a scan always shows the live permit status.</p>
               </div>
             </div>
           )}
@@ -276,7 +289,7 @@ export default function TintDetail({ params }: { params: Promise<{ id: string }>
           <table>
             <thead><tr><th>When</th><th>Glass</th><th>Measured</th><th>Required</th><th>Result</th><th>Meter</th><th>Place</th></tr></thead>
             <tbody>
-              {p.measurements.map((m: any) => (
+              {measurementRows.map((m: any) => (
                 <tr key={m.id}>
                   <td>{fmtDate(m.measuredAt)}</td><td>{m.position}</td><td>{m.measured}%</td><td>{m.required}%</td>
                   <td>{m.pass ? <span className="badge ok">pass</span> : <span className="badge bad">fail</span>}</td>
@@ -285,6 +298,7 @@ export default function TintDetail({ params }: { params: Promise<{ id: string }>
               ))}
             </tbody>
           </table>
+          {measurementPager}
         </div>
       )}
     </>

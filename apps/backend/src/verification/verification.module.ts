@@ -1,6 +1,6 @@
 import { Body, Controller, Get, Injectable, Module, Param, Post, Req } from '@nestjs/common';
 import { ApiTags } from '@nestjs/swagger';
-import { GrantStatus, LicenceStatus, Role, TintPermitType, TintStatus } from '@prisma/client';
+import { GrantStatus, LicenceEventType, LicenceStatus, Role, TintPermitType, TintStatus } from '@prisma/client';
 import { sanctionStep, TINT_PERMIT_TYPE_INFO, VLT_LIMITS } from '@dms/shared';
 import { IsString } from 'class-validator';
 import { AuditService } from '../common/audit';
@@ -12,6 +12,9 @@ import { normalizePlate } from '../vehicles/vehicles.module';
 class VerifyTokenDto {
   @IsString() token!: string;
 }
+
+/** Machine-readable verification outcome (the `reason` text stays for people). */
+export type VerificationStatus = 'VALID' | 'CARD_REPLACED' | 'NOT_FOUND' | 'INVALID_SIGNATURE' | 'REVOKED_KEY' | 'EXPIRED' | 'SUSPENDED' | 'REVOKED';
 
 const OFFICER_ROLES: Role[] = [Role.TRAFFIC_POLICE, Role.POLICE_SUPERVISOR, Role.MOL_ADMIN, Role.MOL_REVIEWER, Role.LICENSING_OFFICER, Role.INSPECTION_STATION];
 
@@ -32,8 +35,8 @@ export class VerificationService {
     const payload = this.signing.parseToken(token);
     if (!payload) {
       const kid = this.signing.peekKid(token);
-      if (kid && this.signing.isRetired(kid)) return { valid: false, reason: 'Signed with a revoked key — the holder must obtain a re-issued credential' };
-      return { valid: false, reason: 'Signature is not valid — possible forgery' };
+      if (kid && this.signing.isRetired(kid)) return { valid: false, status: 'REVOKED_KEY' as VerificationStatus, reason: 'Signed with a revoked key — the holder must obtain a re-issued credential' };
+      return { valid: false, status: 'INVALID_SIGNATURE' as VerificationStatus, reason: 'Signature is not valid — possible forgery' };
     }
     void this.audit.log({ actor: user, action: 'VERIFY_QR', entity: payload.k === 'DL' ? 'Licence' : 'TintPermit', entityId: payload.r, ip });
 
@@ -50,9 +53,11 @@ export class VerificationService {
       include: { categories: true, driver: { select: { fullName: true, fullNameAm: true, ndin: true, dateOfBirth: true } } },
     });
     // A licence that is not found in the system is not valid (§5.9).
-    if (!l) return { valid: false, kind: 'DRIVER_LICENCE', reason: 'Licence not found in the national registry' };
-    if (cardVersion !== undefined && cardVersion !== l.cardVersion) {
-      return { valid: false, kind: 'DRIVER_LICENCE', licenceNumber: l.licenceNumber, reason: 'This card has been replaced or cancelled' };
+    if (!l) return { valid: false, status: 'NOT_FOUND' as VerificationStatus, kind: 'DRIVER_LICENCE', reason: 'Licence not found in the national registry' };
+    if (cardVersion !== undefined && !Number.isNaN(cardVersion) && cardVersion !== l.cardVersion) {
+      const replaced = await this.replacement(l.id, cardVersion);
+      // reason: 'reprinted' (supervisor reprint override) or 'replacement' (lost/stolen/damaged, renewal, new category).
+      return { valid: false, status: 'CARD_REPLACED' as VerificationStatus, kind: 'DRIVER_LICENCE', licenceNumber: l.licenceNumber, licenceStatus: l.status, cardVersion, ...replaced, message: 'This card has been replaced or cancelled' };
     }
     const now = new Date();
     const categories = l.categories.map((c) => ({
@@ -64,7 +69,9 @@ export class VerificationService {
       valid: c.status === GrantStatus.ACTIVE && c.expiresAt > now,
     }));
     const valid = l.status === LicenceStatus.ACTIVE && categories.some((c) => c.valid);
-    const base = { valid, kind: 'DRIVER_LICENCE', licenceNumber: l.licenceNumber, status: l.status, categories };
+    const status: VerificationStatus = valid ? 'VALID' : l.status === LicenceStatus.SUSPENDED ? 'SUSPENDED' : l.status === LicenceStatus.REVOKED ? 'REVOKED' : 'EXPIRED';
+    // `status` is the verification outcome; the licence record's own status is `licenceStatus`.
+    const base = { valid, status, kind: 'DRIVER_LICENCE', licenceNumber: l.licenceNumber, licenceStatus: l.status, categories };
     if (!this.isOfficer(user)) return base;
     return {
       ...base,
@@ -72,6 +79,22 @@ export class VerificationService {
       novice: !!l.noviceUntil && l.noviceUntil > now,
       noviceUntil: l.noviceUntil,
     };
+  }
+
+  /** Why and when a card version stopped being current. */
+  private async replacement(licenceId: string, version: number): Promise<{ reason: 'reprinted' | 'replacement'; replacedAt: Date | null }> {
+    const reprint = await this.prisma.cardReprint.findFirst({ where: { licenceId, oldCardVersion: version }, orderBy: { createdAt: 'asc' } });
+    if (reprint) return { reason: 'reprinted', replacedAt: reprint.createdAt };
+    // The first event after which the card carried a newer version (lost card, renewal, added category…).
+    const events = await this.prisma.licenceEvent.findMany({
+      where: { licenceId, type: { in: [LicenceEventType.REPLACED, LicenceEventType.RENEWED, LicenceEventType.CATEGORY_ADDED, LicenceEventType.CONVERTED] } },
+      orderBy: { at: 'asc' },
+      select: { at: true, type: true, data: true },
+    });
+    const lost = events.find((e) => e.type === LicenceEventType.REPLACED && (e.data as { cancelledVersion?: number } | null)?.cancelledVersion === version);
+    const printedAt = await this.prisma.licenceApplication.findFirst({ where: { licenceId, cardVersion: version }, select: { printedAt: true }, orderBy: { printedAt: 'desc' } });
+    const after = printedAt?.printedAt ? events.find((e) => e.at > printedAt.printedAt!) : undefined;
+    return { reason: 'replacement', replacedAt: lost?.at ?? after?.at ?? null };
   }
 
   async permitView(permitNumber: string, user: AuthUser | undefined) {
