@@ -1,4 +1,5 @@
 import { BadRequestException, Body, ConflictException, Controller, ForbiddenException, Get, Injectable, NotFoundException, Param, Post, Query } from '@nestjs/common';
+import { Cron } from '@nestjs/schedule';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { OrganizationType, Prisma, Role, TestBookingStatus, TestSessionStatus, TestType, WrittenTestStatus } from '@prisma/client';
 import { LICENCE_CATEGORIES, LicenceCategory, PRACTICAL_CRITERIA, PRACTICAL_CRITICAL_FAULTS, PRACTICAL_PASS_MARK, scorePracticalSheet } from '@dms/shared';
@@ -90,7 +91,7 @@ class PracticalResultDto {
 }
 
 const ACTIVE_BOOKING: TestBookingStatus[] = [TestBookingStatus.BOOKED, TestBookingStatus.CHECKED_IN];
-const DRIVER_SELECT = { id: true, ndin: true, fullName: true, fullNameAm: true, dateOfBirth: true, sex: true, faydaLast4: true, identityVerification: true, phone: true } as const;
+const DRIVER_SELECT = { id: true, ndin: true, fullName: true, fullNameAm: true, dateOfBirth: true, sex: true, faydaLast4: true, identityVerification: true, phone: true, email: true } as const;
 
 /**
  * Test centre operations (DL3, W6.2, W6.3): sessions and seats, booking, identity check-in,
@@ -105,6 +106,35 @@ export class TestCentreService {
     private readonly crypto: DataCryptoService,
     private readonly notifications: NotificationsService,
   ) {}
+
+  // ─────────── Reminders ───────────
+
+  /** Every evening at 18:00: reminds candidates of tests booked for the next day. */
+  @Cron('0 18 * * *')
+  async testReminders() {
+    const from = new Date();
+    from.setDate(from.getDate() + 1);
+    from.setHours(0, 0, 0, 0);
+    const to = new Date(from);
+    to.setDate(to.getDate() + 1);
+    const bookings = await this.prisma.testBooking.findMany({
+      where: { status: TestBookingStatus.BOOKED, session: { startsAt: { gte: from, lt: to }, status: { in: [TestSessionStatus.SCHEDULED, TestSessionStatus.OPEN] } } },
+      include: { session: true },
+    });
+    const drivers = new Map((await this.prisma.driver.findMany({ where: { id: { in: bookings.map((b) => b.driverId) } }, select: { id: true, fullName: true, phone: true, email: true } })).map((d) => [d.id, d]));
+    const centres = new Map((await this.prisma.organization.findMany({ where: { id: { in: bookings.map((b) => b.session.testCentreId) } }, select: { id: true, name: true } })).map((o) => [o.id, o.name]));
+    for (const b of bookings) {
+      const d = drivers.get(b.driverId);
+      if (!d) continue;
+      await this.notifications.notify(
+        'test.reminder',
+        { name: d.fullName, phone: d.phone, email: d.email },
+        { testType: b.session.type === TestType.WRITTEN ? 'Written' : 'Practical', category: b.category, when: this.fmt(b.session.startsAt), centre: centres.get(b.session.testCentreId) },
+        { entity: 'TestBooking', entityId: b.id },
+      );
+    }
+    return { reminders: bookings.length };
+  }
 
   // ─────────── helpers ───────────
 
@@ -298,9 +328,14 @@ export class TestCentreService {
       if (!dto.reason?.trim()) throw new BadRequestException('Give a reason for cancelling (sent to the candidates)');
       const open = bookings.filter((b) => ACTIVE_BOOKING.includes(b.status));
       await this.prisma.testBooking.updateMany({ where: { id: { in: open.map((b) => b.id) } }, data: { status: TestBookingStatus.CANCELLED } });
-      const drivers = await this.prisma.driver.findMany({ where: { id: { in: open.map((b) => b.driverId) } }, select: { id: true, phone: true } });
+      const drivers = await this.prisma.driver.findMany({ where: { id: { in: open.map((b) => b.driverId) } }, select: { id: true, fullName: true, phone: true, email: true } });
       for (const d of drivers) {
-        await this.notifications.sms(d.phone, `Your ${s.type.toLowerCase()} test on ${this.fmt(s.startsAt)} at ${centre?.name} is cancelled: ${dto.reason}. Please book another session.`, { entity: 'TestSession', entityId: s.id });
+        await this.notifications.notify(
+          'test.session_cancelled',
+          { name: d.fullName, phone: d.phone, email: d.email },
+          { testType: s.type.toLowerCase(), when: this.fmt(s.startsAt), centre: centre?.name, reason: dto.reason },
+          { entity: 'TestSession', entityId: s.id },
+        );
       }
       affected = open.length;
     }
@@ -409,9 +444,10 @@ export class TestCentreService {
       { isolationLevel: Prisma.TransactionIsolationLevel.Serializable },
     );
     const centre = await this.prisma.organization.findUnique({ where: { id: s.testCentreId }, select: { name: true } });
-    await this.notifications.sms(
-      driver.phone,
-      `${s.type === TestType.WRITTEN ? 'Written' : 'Practical'} test (${category}) booked: ${this.fmt(s.startsAt)}, ${centre?.name}${s.room ? `, room ${s.room}` : ''}, language ${LANGUAGE_NAMES[s.language] ?? s.language}. Bring your Fayda ID.`,
+    await this.notifications.notify(
+      'test.booked',
+      { name: driver.fullName, phone: driver.phone, email: driver.email },
+      { testType: s.type === TestType.WRITTEN ? 'Written' : 'Practical', category, when: this.fmt(s.startsAt), centre: centre?.name, room: s.room ? `room ${s.room}` : '', language: LANGUAGE_NAMES[s.language] ?? s.language },
       { entity: 'TestBooking', entityId: booking.id },
     );
     return booking;
@@ -668,11 +704,13 @@ export class TestCentreService {
       actor,
     );
     await this.prisma.testBooking.update({ where: { id: b.id }, data: { status: TestBookingStatus.COMPLETED, testResultId: result.id } });
-    const driver = await this.prisma.driver.findUnique({ where: { id: b.driverId }, select: { phone: true } });
-    const sms = incomplete
-      ? `Practical test ${b.category} could not be completed: ${remarks}. This does not count as a failed attempt; please book another session.`
-      : `Practical test ${b.category}: ${result.passed ? 'PASSED' : 'NOT PASSED'} (score ${result.score}).${result.passed ? ' You may now apply for your licence.' : ' You may book a re-test.'}`;
-    await this.notifications.sms(driver?.phone, sms, { entity: 'TestResult', entityId: result.id });
+    const driver = await this.prisma.driver.findUnique({ where: { id: b.driverId }, select: { fullName: true, phone: true, email: true } });
+    await this.notifications.notify(
+      incomplete ? 'test.practical_incomplete' : result.passed ? 'test.practical_passed' : 'test.practical_failed',
+      { name: driver?.fullName, phone: driver?.phone, email: driver?.email },
+      { category: b.category, score: result.score, reason: remarks },
+      { entity: 'TestResult', entityId: result.id },
+    );
     return result;
   }
 
@@ -776,6 +814,13 @@ const OVERSIGHT = [Role.LICENSING_SUPERVISOR, Role.REGIONAL_SUPERVISOR, Role.MOL
 @Controller()
 export class TestCentreController {
   constructor(private readonly tc: TestCentreService) {}
+
+  /** Runs the evening test reminder job on demand. */
+  @Roles(Role.MOL_ADMIN)
+  @Post('test-sessions/jobs/reminders')
+  reminderJob() {
+    return this.tc.testReminders();
+  }
 
   @Roles(...CENTRE_STAFF, ...BOOKERS, ...OVERSIGHT)
   @Get('test-sessions')

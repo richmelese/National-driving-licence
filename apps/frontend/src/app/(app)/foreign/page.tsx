@@ -3,12 +3,14 @@
 import { DEFAULT_FOREIGN_CATEGORY_MAP, IDP_VALIDITY_MONTHS, VISITOR_VALIDITY_MONTHS } from '@dms/shared';
 import { useRouter } from 'next/navigation';
 import { useState } from 'react';
+import { CountrySelect } from '@/components/CountrySelect';
 import { DriverPicker, PickedDriver } from '@/components/DriverPicker';
 import { Icon } from '@/components/Icons';
 import { usePagination } from '@/components/Pagination';
 import { Badge, ErrorBox, Feedback, Field, formData, useAction, useApi } from '@/components/ui';
 import { api, fmtDate } from '@/lib/api';
 import { hasRole, useAuth } from '@/lib/auth';
+import { confirmDialog, promptDialog } from '@/components/ConfirmDialog';
 
 const STATUSES = ['PENDING', 'VERIFIED', 'REJECTED', 'CONVERTED'] as const;
 
@@ -44,13 +46,16 @@ export default function ForeignPage() {
   const [idpDriver, setIdpDriver] = useState<PickedDriver | null>(null);
   const [issuedIdp, setIssuedIdp] = useState<any>(null);
 
-  const verify = (row: any, verified: boolean) => {
-    const note = window.prompt(verified ? `Verification note for ${row.licenceNumber} (e.g. confirmed with issuing authority):` : `Reason for rejecting ${row.licenceNumber}:`);
+  const verify = async (row: any, verified: boolean) => {
+    const note = await promptDialog(verified ? `Verify ${row.licenceNumber}?` : `Reject ${row.licenceNumber}?`, {
+      detail: verified ? 'Record how the licence was confirmed with the issuing authority.' : 'The licence cannot be converted once rejected.',
+      label: verified ? 'Verification note' : 'Reason for rejecting',
+      placeholder: verified ? 'e.g. Confirmed with the issuing authority by e-mail' : 'e.g. Issuing authority has no record of this number',
+      minLength: 3,
+      confirmLabel: verified ? 'Mark verified' : 'Reject licence',
+      tone: verified ? 'ok' : 'danger',
+    });
     if (note === null) return;
-    if (note.trim().length < 3) {
-      window.alert('A note of at least 3 characters is required.');
-      return;
-    }
     void rowAct.run(async () => {
       const r = await api(`/foreign-licences/${row.id}/verify`, { body: { verified, note: note.trim() } });
       list.reload();
@@ -59,8 +64,8 @@ export default function ForeignPage() {
   };
 
   /** Conversion goes through a FOREIGN_CONVERSION application: approved by L2, printed by L3 (W6.9). */
-  const convert = (row: any) => {
-    if (!window.confirm(`Open a conversion application for ${row.country} licence ${row.licenceNumber} (national categories ${(row.mappedCategories ?? []).join(', ')}) for ${row.driver?.fullName}?`)) return;
+  const convert = async (row: any) => {
+    if (!(await confirmDialog(`Open a conversion application for ${row.country} licence ${row.licenceNumber} (national categories ${(row.mappedCategories ?? []).join(', ')}) for ${row.driver?.fullName}?`))) return;
     void rowAct.run(async () => {
       const app = await api<any>('/applications', { body: { driverId: row.driverId, type: 'FOREIGN_CONVERSION', foreignLicenceId: row.id } });
       router.push(`/applications/${app.id}`);
@@ -138,7 +143,7 @@ export default function ForeignPage() {
               </Field>
               <div className="row">
                 <Field label="Issuing country">
-                  <input name="country" required minLength={2} placeholder="e.g. Kenya" />
+                  <CountrySelect name="country" required />
                 </Field>
                 <Field label="Foreign licence number">
                   <input name="licenceNumber" required />
@@ -308,7 +313,7 @@ export default function ForeignPage() {
             >
               <div className="row">
                 <Field label="Country">
-                  <input name="country" required placeholder="As registered, e.g. Kenya" />
+                  <CountrySelect name="country" required />
                 </Field>
                 <Field label="Licence number">
                   <input name="licenceNumber" required />

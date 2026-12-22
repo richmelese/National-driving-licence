@@ -12,6 +12,7 @@ import { api, fmtDate } from '@/lib/api';
 import { hasRole, SessionUser, useAuth } from '@/lib/auth';
 import { GradingSheetCard, GradingSheetForm, SheetResult } from './grading-sheet';
 import { fmtDateTime, fmtTime, LANGUAGE_NAME, pct, Stat, StatusBadge, Tabs, toLocalInput } from './parts';
+import { confirmDialog, promptDialog } from '@/components/ConfirmDialog';
 
 interface Session {
   id: string;
@@ -329,13 +330,13 @@ function SessionPanel({ id, user, onChanged, onClose }: { id: string; user: Sess
     onChanged();
   };
 
-  const setStatus = (status: string) => {
+  const setStatus = async (status: string) => {
     let reason: string | undefined;
     if (status === 'CANCELLED') {
-      reason = window.prompt('Reason for cancelling (sent to the candidates by SMS):') ?? undefined;
+      reason = (await promptDialog('Cancel this test session?', { detail: 'Every booked candidate is told by SMS, with this reason.', label: 'Reason for cancelling', minLength: 3, confirmLabel: 'Cancel session', tone: 'danger' })) ?? undefined;
       if (!reason) return;
     }
-    if (status === 'CLOSED' && !window.confirm('Close the session? Candidates who did not check in are marked as no-shows.')) return;
+    if (status === 'CLOSED' && !(await confirmDialog('Close the session? Candidates who did not check in are marked as no-shows.'))) return;
     void act.run(async () => {
       const r = await api<Session & { affectedBookings: number }>(`/test-sessions/${id}/status`, { body: { status, reason } });
       refresh();
@@ -514,8 +515,8 @@ function CancelBooking({ id, onDone }: { id: string; onDone: () => void }) {
         type="button"
         className="secondary"
         disabled={a.busy}
-        onClick={() =>
-          window.confirm('Cancel this booking? The seat is released.') &&
+        onClick={async () =>
+          (await confirmDialog('Cancel this booking? The seat is released.')) &&
           void a.run(async () => {
             const r = await api(`/test-bookings/${id}/cancel`, { body: {} });
             onDone();

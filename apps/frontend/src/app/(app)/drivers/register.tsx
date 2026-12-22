@@ -170,7 +170,7 @@ export function RegisterDriver({ onRegistered }: { onRegistered: () => void }) {
                 onSubmit={(e) => {
                   const f = formData(e);
                   void act.run(async () => {
-                    const d = await api('/drivers', { body: { identityVerification: 'FAYDA', faydaToken: verified.faydaToken, alternatePhone: f.alternatePhone || undefined, educationLevel: f.educationLevel || undefined } });
+                    const d = await api('/drivers', { body: { identityVerification: 'FAYDA', faydaToken: verified.faydaToken, alternatePhone: f.alternatePhone || undefined, email: f.email || undefined, educationLevel: f.educationLevel || undefined } });
                     setCreated(d);
                     reset();
                     onRegistered();
@@ -195,6 +195,7 @@ export function RegisterDriver({ onRegistered }: { onRegistered: () => void }) {
                 </div>
                 <div className="row">
                   <Field label="Alternative phone (optional)"><input name="alternatePhone" type="tel" placeholder="+251 9.. or 09.." pattern="\+?[\d\s\-]{9,16}" /></Field>
+                  <Field label="E-mail for notifications (optional)"><input name="email" type="email" placeholder="name@example.com" autoComplete="off" /></Field>
                   <Field label="Education (Annex 1 minimum applies)">
                     <select name="educationLevel" defaultValue="">
                       <option value="">— not recorded —</option>
@@ -238,6 +239,7 @@ export function RegisterDriver({ onRegistered }: { onRegistered: () => void }) {
             <Field label="Sex"><select name="sex" required><option value="MALE">Male</option><option value="FEMALE">Female</option></select></Field>
             <Field label="Phone"><input name="phone" type="tel" /></Field>
             <Field label="Alternative phone"><input name="alternatePhone" type="tel" /></Field>
+            <Field label="E-mail (optional)"><input name="email" type="email" /></Field>
           </div>
           <div className="row">
             <Field label={t('region')}><select name="region" defaultValue={user?.region ?? ''}><option value="">—</option>{REGIONS.map((r) => <option key={r}>{r}</option>)}</select></Field>

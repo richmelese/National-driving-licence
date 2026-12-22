@@ -7,6 +7,7 @@ import { Badge, ErrorBox, Field, formData, useAction } from '@/components/ui';
 import { api, fmtDate } from '@/lib/api';
 import { useI18n } from '@/lib/i18n';
 import { Drawer, Kpi, Search, downloadCsv } from './admin-ui';
+import { confirmDialog } from '@/components/ConfirmDialog';
 
 export const ORG_TYPES = [
   'MINISTRY', 'REGIONAL_BUREAU', 'LICENSING_AUTHORITY', 'TRAINING_INSTITUTION', 'TEST_CENTRE', 'HEALTH_FACILITY',
@@ -86,8 +87,8 @@ export function OrgsTab({ orgs, act }: { orgs: { data: any[] | null; error: unkn
                         <button className="secondary" onClick={() => setPanel({ org: o })}>Edit</button>
                         <button
                           className={o.active === false ? 'secondary' : 'danger'}
-                          onClick={() => {
-                            if (o.active === false || confirm(`Deactivate ${o.name}? Its users keep their accounts but the organization can no longer submit records.`))
+                          onClick={async () => {
+                            if (o.active === false || (await confirmDialog(`Deactivate ${o.name}? Its users keep their accounts but the organization can no longer submit records.`)))
                               void act.run(async () => { await api(`/admin/organizations/${o.id}`, { method: 'PATCH', body: { active: o.active === false } }); orgs.reload(); }, o.active === false ? 'Organization reactivated' : 'Organization deactivated');
                           }}
                         >

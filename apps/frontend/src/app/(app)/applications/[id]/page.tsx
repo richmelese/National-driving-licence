@@ -7,6 +7,7 @@ import { usePagination } from '@/components/Pagination';
 import { Badge, ErrorBox, Feedback, Field, formData, useAction, useApi } from '@/components/ui';
 import { api, fmtDate } from '@/lib/api';
 import { hasRole, useAuth } from '@/lib/auth';
+import { confirmDialog } from '@/components/ConfirmDialog';
 
 const typeLabel = (t: string) =>
   ({ NEW_CATEGORY: 'New category', RENEWAL: 'Renewal', REPLACEMENT: 'Replacement card', LEGACY_CONVERSION: 'Legacy licence conversion', FOREIGN_CONVERSION: 'Foreign licence conversion' })[t] ?? t;
@@ -178,7 +179,7 @@ export default function ApplicationDetail({ params }: { params: Promise<{ id: st
         {(l1 || applicant) && open && (
           <div className="card">
             <h2>Withdraw</h2>
-            <form onSubmit={(ev) => { const f = formData(ev); if (confirm('Cancel this application?')) void post(`/applications/${a.id}/cancel`, { reason: f.reason }, 'Application cancelled'); }} className="row">
+            <form onSubmit={async (ev) => { const f = formData(ev); if (await confirmDialog('Cancel this application?', { detail: 'It leaves the queue for good. To go ahead later, a new application has to be opened.' })) void post(`/applications/${a.id}/cancel`, { reason: f.reason }, 'Application cancelled'); }} className="row">
               <Field label="Reason"><input name="reason" /></Field>
               <div className="field" style={{ flex: 0 }}><button className="secondary" disabled={act.busy}>Cancel application</button></div>
             </form>

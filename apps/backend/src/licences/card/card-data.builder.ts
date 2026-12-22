@@ -16,8 +16,9 @@ export const CARD_LICENCE_INCLUDE = {
       bloodGroup: true,
       photoRef: true,
       signatureRef: true,
-      /** For the collection SMS only; never printed. */
+      /** For the collection SMS / e-mail only; never printed. */
       phone: true,
+      email: true,
     },
   },
 } satisfies Prisma.LicenceInclude;

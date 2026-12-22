@@ -9,6 +9,7 @@ import { Badge, ErrorBox, Feedback, Field, formData, useAction, useApi } from '@
 import { api, fmtDate } from '@/lib/api';
 import { hasRole, useAuth } from '@/lib/auth';
 import { useI18n } from '@/lib/i18n';
+import { confirmDialog, promptDialog } from '@/components/ConfirmDialog';
 
 const BASES = [
   { v: 'REG_362_1961', l: 'Regulation 362/1961 (Table ሀ)' },
@@ -198,19 +199,19 @@ export default function LegacyPage() {
                       <button className="secondary" onClick={() => setBooking(r)}>Appointment</button>
                     )}
                     {approver && ['PENDING', 'VERIFIED', 'SUSPICIOUS'].includes(r.status) && !r.graceUntil && (
-                      <button className="secondary" onClick={() => { const reason = prompt('Valid reason for the one-year grace period'); if (reason) void post(`/legacy-licences/${r.id}/grace`, { reason }, 'Grace period granted'); }}>Grace</button>
+                      <button className="secondary" onClick={async () => { const reason = await promptDialog('Grant the one-year grace period?', { detail: 'The holder keeps driving on the legacy licence while it is converted.', label: 'Valid reason', minLength: 3, confirmLabel: 'Grant grace period', tone: 'warn' }); if (reason) void post(`/legacy-licences/${r.id}/grace`, { reason }, 'Grace period granted'); }}>Grace</button>
                     )}
                     {entry && r.status === 'PENDING' && (
                       <>
                         <button className="secondary" onClick={() => void post(`/legacy-licences/${r.id}/verify`, { status: 'VERIFIED' }, 'Verified')}>Verified</button>
-                        <button className="secondary" onClick={() => { const note = prompt('What looks suspicious?') ?? undefined; void post(`/legacy-licences/${r.id}/verify`, { status: 'SUSPICIOUS', note }, 'Flagged for investigation (15 working days)'); }}>Suspicious</button>
+                        <button className="secondary" onClick={async () => { const n = await promptDialog('Flag this licence as suspicious?', { detail: 'An investigation is opened (15 working days).', label: 'What looks suspicious?', minLength: 0, confirmLabel: 'Flag as suspicious', tone: 'warn' }); if (n === null) return; const note = n || undefined; void post(`/legacy-licences/${r.id}/verify`, { status: 'SUSPICIOUS', note }, 'Flagged for investigation (15 working days)'); }}>Suspicious</button>
                       </>
                     )}
                     {approver && r.status === 'SUSPICIOUS' && (
-                      <button className="secondary" onClick={() => { const note = prompt('Investigation finding') ?? undefined; void post(`/legacy-licences/${r.id}/verify`, { status: 'VERIFIED', note }, 'Investigation closed: verified'); }}>Close: genuine</button>
+                      <button className="secondary" onClick={async () => { const n = await promptDialog('Close the investigation as genuine?', { label: 'Investigation finding', minLength: 0, confirmLabel: 'Close: genuine', tone: 'ok' }); if (n === null) return; const note = n || undefined; void post(`/legacy-licences/${r.id}/verify`, { status: 'VERIFIED', note }, 'Investigation closed: verified'); }}>Close: genuine</button>
                     )}
                     {approver && ['PENDING', 'SUSPICIOUS'].includes(r.status) && (
-                      <button className="danger" onClick={() => { if (confirm('Mark as forged? The licence is seized and the regional bureau and Ministry are notified.')) void post(`/legacy-licences/${r.id}/verify`, { status: 'FORGED' }, 'Marked forged; the regional bureau and the Ministry were notified'); }}>Forged</button>
+                      <button className="danger" onClick={async () => { if ((await confirmDialog('Mark as forged? The licence is seized and the regional bureau and Ministry are notified.'))) void post(`/legacy-licences/${r.id}/verify`, { status: 'FORGED' }, 'Marked forged; the regional bureau and the Ministry were notified'); }}>Forged</button>
                     )}
                     {r.status === 'VERIFIED' && hasRole(user, 'LICENSING_OFFICER', 'LICENSING_APPROVER', 'LEGACY_OFFICER') && (
                       <button className="secondary" onClick={() => void act.run(async () => { setConvDriver(r.driver ?? null); setProposal({ rec: r, data: await api(`/legacy-licences/${r.id}/proposal`) }); })}>Conversion proposal</button>

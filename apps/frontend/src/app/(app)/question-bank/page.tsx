@@ -13,6 +13,7 @@ import { PreviewModal, QuestionView } from './preview';
 import { BlueprintsTab } from './quota';
 import { OTHER_LANGUAGES, Question, Topic, TOPIC_COLORS, topicName } from './shared';
 import { TopicsTab } from './topics';
+import { confirmDialog } from '@/components/ConfirmDialog';
 
 type TabKey = 'questions' | 'review' | 'topics' | 'blueprints' | 'stats';
 
@@ -320,8 +321,8 @@ function QuestionPanel({ id, user, topics, onChanged, onClose }: { id: string; u
                 type="button"
                 className="danger"
                 disabled={act.busy}
-                onClick={() =>
-                  window.confirm('Delete this draft?') &&
+                onClick={async () =>
+                  (await confirmDialog('Delete this draft?')) &&
                   void act.run(async () => {
                     await api(`/question-bank/${q.id}`, { method: 'DELETE' });
                     onChanged();
@@ -371,7 +372,7 @@ function QuestionPanel({ id, user, topics, onChanged, onClose }: { id: string; u
                 className="secondary"
                 disabled={act.busy}
                 title="Temporarily take the question out of the live pool (can be reinstated)"
-                onClick={() => window.confirm('Suspend this question? It is not drawn into new tests until it is reinstated.') && run(() => api(`/question-bank/${q.id}/suspend`, { body: note.trim() ? { reason: note.trim() } : {} }), 'Suspended — the question is inactive')}
+                onClick={async () => (await confirmDialog('Suspend this question? It is not drawn into new tests until it is reinstated.')) && run(() => api(`/question-bank/${q.id}/suspend`, { body: note.trim() ? { reason: note.trim() } : {} }), 'Suspended — the question is inactive')}
               >
                 Suspend
               </button>
@@ -383,8 +384,8 @@ function QuestionPanel({ id, user, topics, onChanged, onClose }: { id: string; u
               type="button"
               className="danger"
               disabled={act.busy || note.trim().length < 5}
-              onClick={() =>
-                window.confirm('Retire this question? It leaves the live pool for good.') &&
+              onClick={async () =>
+                (await confirmDialog('Retire this question? It leaves the live pool for good.')) &&
                 void act.run(async () => {
                   const r = await api<{ blueprintShortfalls: { category: string; topic: string; approved: number; required: number }[] }>(`/question-bank/${q.id}/retire`, { body: { reason: note.trim() } });
                   refresh();

@@ -143,7 +143,12 @@ export class PenaltiesService {
         consequences.push(`Licence suspended: ${total} points reached the ${PENALTY_SUSPENSION_POINTS}-point threshold`);
       }
     }
-    await this.notifications.sms(driver.phone, `Offence recorded: ${record.description} (${points} points). Total in ${PENALTY_WINDOW_MONTHS} months: ${total}.`, { entity: 'PenaltyRecord', entityId: record.id });
+    await this.notifications.notify(
+      'penalty.recorded',
+      { name: driver.fullName, phone: driver.phone, email: driver.email },
+      { description: record.description, points, total, months: PENALTY_WINDOW_MONTHS },
+      { entity: 'PenaltyRecord', entityId: record.id },
+    );
     return { record, totalPoints: total, threshold: PENALTY_SUSPENSION_POINTS, consequences, duplicate: false };
   }
 

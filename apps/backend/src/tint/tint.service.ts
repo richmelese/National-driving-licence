@@ -93,9 +93,9 @@ export class TintService {
     since.setDate(since.getDate() - 30);
     const n = await this.prisma.tintPermit.count({ where: { type, createdAt: { gte: since } } });
     if (n !== limit + 1) return;
-    const reviewers = await this.prisma.user.findMany({ where: { role: { in: [Role.MOL_REVIEWER, Role.LEAD_EXECUTIVE, Role.MINISTER] }, active: true }, select: { email: true } });
+    const reviewers = await this.prisma.user.findMany({ where: { role: { in: [Role.MOL_REVIEWER, Role.LEAD_EXECUTIVE, Role.MINISTER] }, active: true }, select: { email: true, fullName: true } });
     for (const r of reviewers) {
-      await this.notifications.email(r.email, `Alert: ${n} ${type.toLowerCase().replace('_', '-')} tint applications in the last 30 days (threshold ${limit}). Review for possible abuse.`, { entity: 'TintPermit' });
+      await this.notifications.notify('staff.tint_volume_alert', { name: r.fullName, email: r.email }, { count: n, permitType: type.toLowerCase().replace('_', '-'), threshold: limit }, { entity: 'TintPermit' });
     }
   }
 
@@ -249,10 +249,11 @@ export class TintService {
       correctionNote: dto.note,
       screenedById: actor.id,
     });
-    const msg = `Tint application ${p.applicationNumber} was returned for correction: ${dto.note}. Correct and resubmit by ${updated.dueAt?.toISOString().slice(0, 10) ?? 'the deadline'}.`;
-    const submitter = p.submittedById ? await this.prisma.user.findUnique({ where: { id: p.submittedById }, select: { email: true } }) : null;
-    await this.notifications.email(submitter?.email, msg, { entity: 'TintPermit', entityId: p.id });
-    await this.notifications.sms(p.holder.phone, msg, { entity: 'TintPermit', entityId: p.id });
+    const submitter = p.submittedById ? await this.prisma.user.findUnique({ where: { id: p.submittedById }, select: { email: true, fullName: true } }) : null;
+    // SMS to the holder, e-mail to whoever submitted the application (the holder too, if they gave an address).
+    const vars = { applicationNumber: p.applicationNumber, note: dto.note, dueDate: updated.dueAt?.toISOString().slice(0, 10) ?? 'the deadline' };
+    await this.notifications.notify('tint.returned', { name: p.holder.fullName, phone: p.holder.phone, email: p.holder.email }, vars, { entity: 'TintPermit', entityId: p.id });
+    if (submitter?.email && submitter.email !== p.holder.email) await this.notifications.notify('tint.returned', { name: submitter.fullName, email: submitter.email }, vars, { entity: 'TintPermit', entityId: p.id });
     return updated;
   }
 
@@ -311,7 +312,7 @@ export class TintService {
       decidedAt,
       feeAmount: approve ? fee : undefined,
     });
-    await this.notifications.sms(p.holder.phone, approve ? `Tint permit ${p.applicationNumber} approved. Please pay within 7 days.` : `Tint permit ${p.applicationNumber} was not approved.`);
+    await this.notifications.notify(approve ? 'tint.approved' : 'tint.not_approved', { name: p.holder.fullName, phone: p.holder.phone, email: p.holder.email }, { applicationNumber: p.applicationNumber }, { entity: 'TintPermit', entityId: p.id });
     return updated;
   }
 
@@ -402,7 +403,7 @@ export class TintService {
     const expiresAt = new Date(Math.min(...candidates.map((d) => d.getTime())));
     const permitNumber = await this.numbering.tintPermitNumber();
     const updated = await this.transition(p.id, p.type, p.status, TintStatus.ACTIVE, actor, `Certificate ${permitNumber} issued`, { permitNumber, issuedAt: now, expiresAt });
-    await this.notifications.sms(p.holder.phone, `Tint permit ${permitNumber} issued, valid until ${expiresAt.toISOString().slice(0, 10)}.`);
+    await this.notifications.notify('tint.issued', { name: p.holder.fullName, phone: p.holder.phone, email: p.holder.email }, { permitNumber, expiresAt: expiresAt.toISOString().slice(0, 10) }, { entity: 'TintPermit', entityId: p.id });
     return updated;
   }
 
@@ -463,7 +464,7 @@ export class TintService {
     const p = await this.permitOrThrow(id);
     this.assertStatus(p.status, ...OPEN_TINT_STATUSES);
     const updated = await this.transition(p.id, p.type, p.status, TintStatus.TERMINATED, actor, reason, { terminatedReason: reason });
-    await this.notifications.sms(p.holder.phone, `Tint permit ${p.permitNumber ?? p.applicationNumber} has been ended: ${reason}`);
+    await this.notifications.notify('tint.ended', { name: p.holder.fullName, phone: p.holder.phone, email: p.holder.email }, { permitNumber: p.permitNumber ?? p.applicationNumber, reason }, { entity: 'TintPermit', entityId: p.id });
     return updated;
   }
 
@@ -630,7 +631,7 @@ export class TintService {
     const dayAfter = new Date(reminderDay);
     dayAfter.setDate(dayAfter.getDate() + 1);
     const soon = await this.prisma.tintPermit.findMany({ where: { status: TintStatus.ACTIVE, expiresAt: { gte: reminderDay, lt: dayAfter } }, include: { holder: true } });
-    for (const p of soon) await this.notifications.sms(p.holder.phone, `Tint permit ${p.permitNumber} expires in ${EXPIRY_REMINDER_DAYS} days.`);
+    for (const p of soon) await this.notifications.notify('tint.expiry_reminder', { name: p.holder.fullName, phone: p.holder.phone, email: p.holder.email }, { permitNumber: p.permitNumber, days: EXPIRY_REMINDER_DAYS, expiresAt: p.expiresAt?.toISOString().slice(0, 10) }, { entity: 'TintPermit', entityId: p.id });
 
     const overdue = await this.overdueAlerts();
 
@@ -668,13 +669,13 @@ export class TintService {
         const region = step.scopedToRegion ? p.region : undefined;
         const roleFilter = (r: Role): Prisma.UserWhereInput => ({ active: true, region, OR: [{ role: r }, { extraRoles: { has: r } }] });
         const [staff, supervisors] = await Promise.all([
-          this.prisma.user.findMany({ where: roleFilter(responsible), select: { email: true } }),
-          supervisor ? this.prisma.user.findMany({ where: roleFilter(supervisor), select: { email: true } }) : Promise.resolve([]),
+          this.prisma.user.findMany({ where: roleFilter(responsible), select: { email: true, fullName: true } }),
+          supervisor ? this.prisma.user.findMany({ where: roleFilter(supervisor), select: { email: true, fullName: true } }) : Promise.resolve([]),
         ]);
-        const late = `Tint application ${p.applicationNumber} is overdue at ${status.replaceAll('_', ' ').toLowerCase()} (due ${p.dueAt!.toISOString().slice(0, 10)}).`;
+        const vars = { applicationNumber: p.applicationNumber, stage: status.replaceAll('_', ' ').toLowerCase(), dueDate: p.dueAt!.toISOString().slice(0, 10), responsible: responsible.replaceAll('_', ' ').toLowerCase() };
         const emails = new Set<string>();
-        for (const u of staff) if (!emails.has(u.email)) { emails.add(u.email); await this.notifications.email(u.email, `${late} Please act on it now.`, { entity: 'TintPermit', entityId: p.id }); }
-        for (const u of supervisors) if (!emails.has(u.email)) { emails.add(u.email); await this.notifications.email(u.email, `${late} Supervisor alert: follow up with the responsible ${responsible.replaceAll('_', ' ').toLowerCase()}.`, { entity: 'TintPermit', entityId: p.id }); }
+        for (const u of staff) if (!emails.has(u.email)) { emails.add(u.email); await this.notifications.notify('staff.tint_overdue', { name: u.fullName, email: u.email }, vars, { entity: 'TintPermit', entityId: p.id }); }
+        for (const u of supervisors) if (!emails.has(u.email)) { emails.add(u.email); await this.notifications.notify('staff.tint_overdue_supervisor', { name: u.fullName, email: u.email }, vars, { entity: 'TintPermit', entityId: p.id }); }
         await this.prisma.tintPermitEvent.create({ data: { permitId: p.id, fromStatus: status, toStatus: status, note: `Overdue alert sent to ${emails.size} user(s)` } });
         permits.push({ applicationNumber: p.applicationNumber, status, recipients: emails.size });
       }

@@ -7,6 +7,7 @@ import { LicenceCardView } from '@/components/LicenceCardView';
 import { usePagination } from '@/components/Pagination';
 import { Badge, ErrorBox, Feedback, Field, formData, useAction, useApi } from '@/components/ui';
 import { api, fmtDate } from '@/lib/api';
+import { confirmDialog } from '@/components/ConfirmDialog';
 
 /** P1 applicant self-service: link the account to a driver record, then follow and start services. */
 export default function MyServicesPage() {
@@ -184,7 +185,7 @@ function Linked({ d, act, reload }: { d: any; act: ReturnType<typeof useAction>;
                       <button className="secondary" onClick={() => run(() => api(`/applications/${a.id}/payment-order`, { method: 'POST' }), 'Payment order created; pay with the reference shown in Applications')}>Pay</button>
                     )}{' '}
                     {['APPLIED', 'ELIGIBLE'].includes(a.status) && (
-                      <button className="danger" onClick={() => { if (confirm('Cancel this application?')) run(() => api(`/applications/${a.id}/cancel`, { method: 'POST', body: {} }), 'Application cancelled'); }}>Cancel</button>
+                      <button className="danger" onClick={async () => { if (await confirmDialog('Cancel this application?', { detail: 'It leaves the queue for good. To go ahead later, a new application has to be opened.' })) run(() => api(`/applications/${a.id}/cancel`, { method: 'POST', body: {} }), 'Application cancelled'); }}>Cancel</button>
                     )}
                     {a.status === 'PRINTED' && <span className="badge ok">Ready for collection</span>}
                   </td>
@@ -210,7 +211,7 @@ function Linked({ d, act, reload }: { d: any; act: ReturnType<typeof useAction>;
                   <td><Badge value={b.status} /></td>
                   <td>
                     {b.status === 'BOOKED' && new Date(b.session.startsAt) > new Date() && (
-                      <button className="danger" onClick={() => { if (confirm('Cancel this booking?')) run(() => api(`/test-bookings/${b.id}/cancel`, { method: 'POST', body: {} }), 'Booking cancelled'); }}>Cancel</button>
+                      <button className="danger" onClick={async () => { if (await confirmDialog('Cancel this booking?', { detail: 'The seat is released for someone else. You can book another date afterwards.' })) run(() => api(`/test-bookings/${b.id}/cancel`, { method: 'POST', body: {} }), 'Booking cancelled'); }}>Cancel</button>
                     )}
                   </td>
                 </tr>

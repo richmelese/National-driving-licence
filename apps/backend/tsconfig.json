@@ -18,5 +18,9 @@
     "strictBindCallApply": true,
     "forceConsistentCasingInFileNames": true
   },
-  "include": ["src"]
+  "include": ["src"],
+  "exclude": ["node_modules", "dist", "storage"],
+  "watchOptions": {
+    "excludeDirectories": ["**/node_modules", "dist", "storage"]
+  }
 }

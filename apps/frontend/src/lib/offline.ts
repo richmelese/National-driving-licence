@@ -169,7 +169,9 @@ export function discardQueued(clientRef: string): QueuedRecord[] {
 
 /** True for a failure caused by having no connection (as opposed to the server refusing the record). */
 export function isNetworkError(e: unknown): boolean {
-  return e instanceof TypeError || (typeof navigator !== 'undefined' && !navigator.onLine);
+  // api() reports an unreachable server as an error with code NETWORK (raw fetch failures are TypeErrors).
+  const code = (e as { code?: unknown } | null)?.code;
+  return e instanceof TypeError || code === 'NETWORK' || (typeof navigator !== 'undefined' && !navigator.onLine);
 }
 
 /**

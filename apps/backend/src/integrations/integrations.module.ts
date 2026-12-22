@@ -99,7 +99,7 @@ export class FaydaService {
     const transactionId = randomUUID();
     const maskedPhone = `${person.phone!.slice(0, 4)}•••••${person.phone!.slice(-2)}`;
     this.otps.set(transactionId, { digits, otpHash: this.hash(transactionId, code), expiresAt: Date.now() + OTP_TTL_MS, attempts: 0, maskedPhone });
-    await this.notifications.sms(person.phone, `Fayda: your one-time code is ${code}. It expires in 5 minutes. Share it only with the licensing officer registering you.`, { entity: 'Fayda' });
+    await this.notifications.notify('security.fayda_code', { name: person.fullName, phone: person.phone }, { code }, { entity: 'Fayda' });
     return { transactionId, maskedPhone, expiresInSeconds: OTP_TTL_MS / 1000, devOtp: code };
   }
 

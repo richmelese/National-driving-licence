@@ -8,6 +8,7 @@ import { Badge, ErrorBox, useAction, useApi } from '@/components/ui';
 import { api } from '@/lib/api';
 import { useI18n } from '@/lib/i18n';
 import { Kpi, ResultList, Search, ago, downloadCsv } from './admin-ui';
+import { alertDialog, confirmDialog } from '@/components/ConfirmDialog';
 
 type Act = ReturnType<typeof useAction>;
 
@@ -31,7 +32,7 @@ export function KeysTab({ act }: { act: Act }) {
   const list: any[] = keys.data?.keys ?? [];
   const active = list.find((k) => k.active);
   const { rows: keyRows, pager: keyPager } = usePagination(list, { label: 'keys' });
-  const copy = (text: string) => void navigator.clipboard?.writeText(text).then(() => alert('Public key copied'));
+  const copy = (text: string) => void navigator.clipboard?.writeText(text).then(() => void alertDialog('Public key copied', { tone: 'ok', detail: 'Paste it wherever offline verification needs it.' }));
 
   return (
     <>
@@ -48,8 +49,8 @@ export function KeysTab({ act }: { act: Act }) {
           </div>
           <button
             disabled={act.busy}
-            onClick={() => {
-              if (confirm('Rotate the signing key? New credentials are signed with a new key; existing QR codes stay valid.'))
+            onClick={async () => {
+              if (await confirmDialog('Rotate the signing key? New credentials are signed with a new key; existing QR codes stay valid.'))
                 void act.run(async () => { const r = await api('/credentials/keys/rotate', { method: 'POST' }); keys.reload(); return r; }, 'New signing key active');
             }}
           >
@@ -71,8 +72,8 @@ export function KeysTab({ act }: { act: Act }) {
                 {!k.active && !k.retired && (
                   <button
                     className="danger"
-                    onClick={() => {
-                      if (confirm(`Revoke key ${k.kid}? Every QR code signed with it fails verification and must be re-issued. This cannot be undone.`))
+                    onClick={async () => {
+                      if (await confirmDialog(`Revoke key ${k.kid}? Every QR code signed with it fails verification and must be re-issued. This cannot be undone.`))
                         void act.run(async () => { await api(`/credentials/keys/${encodeURIComponent(k.kid)}/retire`, { method: 'POST' }); keys.reload(); }, 'Key revoked');
                     }}
                   >
@@ -97,6 +98,7 @@ export function KeysTab({ act }: { act: Act }) {
 const JOBS: { key: string; title: string; icon: IconName; when: string; what: string; path: string }[] = [
   { key: 'validity', title: 'Licence validity & reminders', icon: 'card', when: 'Nightly 02:00', what: 'Expires licences and learner permits, sends 30-day renewal reminders.', path: '/licences/jobs/validity' },
   { key: 'tint', title: 'Tint permit expiry & reminders', icon: 'car', when: 'Nightly 02:00', what: 'Expires permits, closes applications not corrected in time, sends reminders and overdue alerts.', path: '/tint/jobs/daily' },
+  { key: 'testreminder', title: 'Test reminders', icon: 'calendar', when: 'Daily 18:00', what: 'Reminds candidates by SMS / e-mail about tests booked for the next day.', path: '/test-sessions/jobs/reminders' },
   { key: 'overdue', title: 'Tint overdue alerts', icon: 'bell', when: 'Hourly', what: 'Alerts the responsible role and its supervisor when a step passes its due date.', path: '/tint/jobs/overdue-alerts' },
   { key: 'masterdata', title: 'Apply due master-data changes', icon: 'book', when: 'Daily 00:00 and at start-up', what: 'Applies approved category, code, fee and Annex 3 changes whose effective date has come.', path: '/master-data/jobs/apply-due' },
   { key: 'inactive', title: 'Disable inactive staff accounts', icon: 'lock', when: 'Nightly 03:00', what: 'Disables staff accounts not used for 90 days (applicants and the national administrator are kept).', path: '/auth/jobs/disable-inactive' },
@@ -194,15 +196,21 @@ export function OutboxTab({ act }: { act: Act }) {
                   <td><span className={`chan ${n.channel === 'SMS' ? 'sms' : 'mail'}`}><Icon name={n.channel === 'SMS' ? 'message' : 'mail'} size={14} /> {n.channel === 'SMS' ? 'SMS' : 'E-mail'}</span></td>
                   <td className="mono">{n.recipient}</td>
                   <td style={{ maxWidth: 460 }}>
-                    <div className={open === n.id ? '' : 'clamp'} onClick={() => setOpen(open === n.id ? null : n.id)} style={{ cursor: 'pointer' }}>{n.message}</div>
-                    {n.entity && <div className="muted" style={{ fontSize: 12 }}>{n.entity} <span className="mono">{n.entityId?.slice(0, 8)}</span></div>}
+                    {n.subject && <div style={{ fontWeight: 700, marginBottom: 2 }}>{n.subject}</div>}
+                    <div className={open === n.id ? '' : 'clamp'} onClick={() => setOpen(open === n.id ? null : n.id)} style={{ cursor: 'pointer', whiteSpace: open === n.id ? 'pre-wrap' : undefined }}>{n.message}</div>
+                    {(n.entity || n.template) && (
+                      <div className="muted" style={{ fontSize: 12 }}>
+                        {n.template && <span className="mono" style={{ marginRight: 8 }}>{n.template}</span>}
+                        {n.entity} <span className="mono">{n.entityId?.slice(0, 8)}</span>
+                      </div>
+                    )}
                   </td>
                   <td><Badge value={n.status} /></td>
                   <td>
                     <button
                       className="secondary"
-                      onClick={() => {
-                        if (confirm(`Send this ${n.channel === 'SMS' ? 'SMS' : 'e-mail'} to ${n.recipient} again?`))
+                      onClick={async () => {
+                        if (await confirmDialog(`Send this ${n.channel === 'SMS' ? 'SMS' : 'e-mail'} to ${n.recipient} again?`))
                           void act.run(async () => { const r = await api(`/admin/notifications/${n.id}/resend`, { method: 'POST' }); notes.reload(); summary.reload(); return r; }, 'Message sent again');
                       }}
                     >

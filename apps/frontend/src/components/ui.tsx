@@ -43,7 +43,17 @@ export function Badge({ value }: { value?: string | null }) {
 export function ErrorBox({ error }: { error: unknown }) {
   if (!error) return null;
   const msg = error instanceof ApiError ? error.details.join('\n') : error instanceof Error ? error.message : String(error);
-  return <div className="alert bad">{msg}</div>;
+  const network = error instanceof ApiError && error.code === 'NETWORK';
+  return (
+    <div className="alert bad" style={network ? { alignItems: 'center' } : undefined}>
+      <span style={{ flex: 1 }}>{msg}</span>
+      {network && (
+        <button type="button" className="secondary" style={{ padding: '6px 14px' }} onClick={() => window.location.reload()}>
+          Try again
+        </button>
+      )}
+    </div>
+  );
 }
 
 export function Field({ label, children }: { label: string; children: ReactNode }) {

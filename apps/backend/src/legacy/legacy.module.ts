@@ -170,10 +170,15 @@ export class LegacyService {
       // Forged licences are seized and reported to the regional bureau and the Ministry (§5.4.3).
       const recipients = await this.prisma.user.findMany({
         where: { active: true, OR: [{ role: 'MOL_REVIEWER' }, { role: 'REGIONAL_SCREENER', region: rec.region ?? undefined }] },
-        select: { email: true },
+        select: { email: true, fullName: true },
       });
       for (const r of recipients) {
-        await this.notifications.email(r.email, `FORGED legacy licence ${rec.legacyNumber} (${rec.legalBasis}, holder ${rec.holderName}, ${rec.region ?? 'region unknown'}) was seized. ${dto.note ?? ''}`, { entity: 'LegacyLicence', entityId: rec.id });
+        await this.notifications.notify(
+          'staff.legacy_forged',
+          { name: r.fullName, email: r.email },
+          { legacyNumber: rec.legacyNumber, legalBasis: rec.legalBasis, holderName: rec.holderName, region: rec.region ?? 'region unknown', note: dto.note ?? '' },
+          { entity: 'LegacyLicence', entityId: rec.id },
+        );
       }
     }
     return this.prisma.legacyLicence.update({

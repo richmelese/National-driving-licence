@@ -6,6 +6,7 @@ import { usePagination } from '@/components/Pagination';
 import { ErrorBox, Feedback, Field, useAction } from '@/components/ui';
 import { api } from '@/lib/api';
 import { Topic, TOPIC_COLORS } from './shared';
+import { alertDialog, confirmDialog } from '@/components/ConfirmDialog';
 
 interface Rebalanced {
   category: string;
@@ -116,13 +117,13 @@ export function TopicsTab({ topics, canEdit, reload }: { topics: Topic[] | null;
                           type="button"
                           className="secondary"
                           disabled={act.busy}
-                          onClick={() =>
-                            (t.active ? window.confirm(`Deactivate ${t.code}? Its questions leave the live pool and blueprints using it are rebalanced.`) : true) &&
+                          onClick={async () =>
+                            (t.active ? (await confirmDialog(`Deactivate ${t.code}? Its questions leave the live pool and blueprints using it are rebalanced.`)) : true) &&
                             void act.run(async () => {
                               const r = await api<{ rebalanced: Rebalanced[] }>(`/question-topics/${t.code}`, { method: 'PATCH', body: { active: !t.active } });
                               reload();
                               return r;
-                            }, `${t.code} ${t.active ? 'deactivated' : 'activated'}.`).then((r) => r && r.rebalanced.length && window.alert(describe(r.rebalanced)))
+                            }, `${t.code} ${t.active ? 'deactivated' : 'activated'}.`).then((r) => r && r.rebalanced.length && void alertDialog(describe(r.rebalanced)))
                           }
                         >
                           {t.active ? 'Deactivate' : 'Activate'}
@@ -132,8 +133,8 @@ export function TopicsTab({ topics, canEdit, reload }: { topics: Topic[] | null;
                           className="danger"
                           disabled={act.busy || t.questions > 0}
                           title={t.questions > 0 ? 'Has questions: deactivate instead' : undefined}
-                          onClick={() =>
-                            window.confirm(`Delete topic ${t.code}?`) &&
+                          onClick={async () =>
+                            (await confirmDialog(`Delete topic ${t.code}?`)) &&
                             void act.run(async () => {
                               const r = await api(`/question-topics/${t.code}`, { method: 'DELETE' });
                               reload();

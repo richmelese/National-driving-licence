@@ -4,6 +4,7 @@ import { Icon } from '@/components/Icons';
 import { ErrorBox, Feedback, Field, formData, useAction, useApi } from '@/components/ui';
 import { api } from '@/lib/api';
 import { useI18n } from '@/lib/i18n';
+import { alertDialog } from '@/components/ConfirmDialog';
 
 interface Me {
   fullName: string;
@@ -70,7 +71,7 @@ function PasswordForm({ onSubmit, busy }: { onSubmit: (f: Record<string, string>
         const form = e.currentTarget;
         const f = formData(e);
         if (f.newPassword !== f.confirm) {
-          alert('The new passwords do not match');
+          void alertDialog('The new passwords do not match', { tone: 'warn', detail: 'Type the same new password in both boxes.' });
           return;
         }
         onSubmit({ currentPassword: f.currentPassword, newPassword: f.newPassword }, () => form.reset());

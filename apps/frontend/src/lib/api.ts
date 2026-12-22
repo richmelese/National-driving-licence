@@ -25,16 +25,34 @@ export function setToken(token: string | null) {
   else window.localStorage.removeItem(TOKEN_KEY);
 }
 
+const NETWORK_MESSAGE = 'Cannot reach the server. Check your connection — if the server is restarting, try again in a moment.';
+
 export async function api<T = any>(path: string, init: { method?: string; body?: unknown } = {}): Promise<T> {
   const token = getToken();
-  const res = await fetch(`${API_URL}${path}`, {
-    method: init.method ?? (init.body ? 'POST' : 'GET'),
-    headers: {
-      'Content-Type': 'application/json',
-      ...(token ? { Authorization: `Bearer ${token}` } : {}),
-    },
-    body: init.body ? JSON.stringify(init.body) : undefined,
-  });
+  const method = init.method ?? (init.body ? 'POST' : 'GET');
+  const send = () =>
+    fetch(`${API_URL}${path}`, {
+      method,
+      headers: {
+        'Content-Type': 'application/json',
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
+      body: init.body ? JSON.stringify(init.body) : undefined,
+    });
+  let res: Response;
+  try {
+    res = await send();
+  } catch {
+    // The server was unreachable (down, restarting, or no network). A read is safe to repeat once after a
+    // short pause, which covers a server restart; a write is never repeated automatically.
+    if (method !== 'GET') throw new ApiError(0, [NETWORK_MESSAGE], 'NETWORK');
+    await new Promise((r) => setTimeout(r, 1500));
+    try {
+      res = await send();
+    } catch {
+      throw new ApiError(0, [NETWORK_MESSAGE], 'NETWORK');
+    }
+  }
   const text = await res.text();
   const data = text ? JSON.parse(text) : null;
   if (!res.ok) {
@@ -83,7 +101,7 @@ export async function apiBlob(
   } catch (e) {
     clearTimeout(timer);
     if ((e as Error)?.name === 'AbortError') throw new ApiError(408, ['The server took too long to respond. Try again.'], 'TIMEOUT');
-    throw e;
+    throw new ApiError(0, [NETWORK_MESSAGE], 'NETWORK');
   }
   clearTimeout(timer);
   if (!res.ok) {

@@ -7,6 +7,7 @@ import { usePagination } from '@/components/Pagination';
 import { ErrorBox, Feedback, Field, formData, useAction, useApi } from '@/components/ui';
 import { api, fmtDate } from '@/lib/api';
 import { hasRole, useAuth } from '@/lib/auth';
+import { confirmDialog } from '@/components/ConfirmDialog';
 
 const API_BASE = process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:4500/api/v1';
 const SCOPES = ['REGIONAL_DMS', 'PENALTY_SYSTEM'] as const;
@@ -131,8 +132,8 @@ function ClientsCard() {
                     <button
                       className="danger"
                       disabled={act.busy}
-                      onClick={() => {
-                        if (!window.confirm(`Revoke API key for ${c.name}? The system will immediately lose access.`)) return;
+                      onClick={async () => {
+                        if (!(await confirmDialog(`Revoke API key for ${c.name}? The system will immediately lose access.`))) return;
                         void act.run(async () => {
                           const r = await api(`/integration/clients/${c.id}/revoke`, { method: 'POST' });
                           clients.reload();
@@ -251,8 +252,8 @@ function MappingGroup({ src, rows: all, admin, act, reloadAll }: { src: string; 
                   <button
                     className="secondary"
                     disabled={act.busy}
-                    onClick={() => {
-                      if (!window.confirm(`Delete mapping ${m.source} ${m.sourceCode} → ${m.nationalCategory}?`)) return;
+                    onClick={async () => {
+                      if (!(await confirmDialog(`Delete mapping ${m.source} ${m.sourceCode} → ${m.nationalCategory}?`))) return;
                       void act.run(async () => {
                         const r = await api(`/integration/category-mappings/${m.id}`, { method: 'DELETE' });
                         reloadAll();

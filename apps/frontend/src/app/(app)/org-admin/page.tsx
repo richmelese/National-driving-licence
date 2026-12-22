@@ -7,6 +7,7 @@ import { usePagination } from '@/components/Pagination';
 import { api, fmtDate } from '@/lib/api';
 import { useAuth } from '@/lib/auth';
 import { useI18n } from '@/lib/i18n';
+import { confirmDialog } from '@/components/ConfirmDialog';
 
 const PASSWORD_HINT = 'At least 10 characters with upper and lower case letters, a digit and a symbol';
 
@@ -120,8 +121,8 @@ export default function OrgAdminPage() {
                       {manageable && u.id !== user?.id && (
                         <button
                           className={u.active ? 'danger' : 'secondary'}
-                          onClick={() => {
-                            if (!u.active || confirm(`Revoke access for ${u.fullName}?`))
+                          onClick={async () => {
+                            if (!u.active || (await confirmDialog(`Revoke access for ${u.fullName}?`)))
                               void act.run(async () => { await api(`/org-admin/users/${u.id}`, { method: 'PATCH', body: { active: !u.active } }); users.reload(); }, u.active ? 'Access revoked' : 'Access restored');
                           }}
                         >

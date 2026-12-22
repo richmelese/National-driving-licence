@@ -46,6 +46,8 @@ export class RegisterDriverDto {
   @IsOptional() @IsString() faydaToken?: string;
   /** Second contact number typed by the officer (not from Fayda). */
   @IsOptional() @Matches(/^\+?[\d\s-]{9,16}$/, { message: 'Alternative phone: 9 to 16 digits' }) alternatePhone?: string;
+  /** Optional e-mail for notifications; empty string clears it. */
+  @IsOptional() @Matches(/^([^\s@]+@[^\s@]+\.[^\s@]+)?$/, { message: 'E-mail address is not valid' }) @MaxLength(120) email?: string;
   @IsOptional() @IsEnum(IdentityVerification) identityVerification?: IdentityVerification;
   /** Passport / diplomatic ID for manual-exception identities. */
   @IsOptional() @IsString() alternateIdNumber?: string;
@@ -61,6 +63,8 @@ export class RegisterDriverDto {
 export class UpdateDriverDto {
   /** Empty string clears it. */
   @IsOptional() @Matches(/^(\+?[\d\s-]{9,16})?$/, { message: 'Alternative phone: 9 to 16 digits' }) alternatePhone?: string;
+  /** Optional e-mail for notifications; empty string clears it. */
+  @IsOptional() @Matches(/^([^\s@]+@[^\s@]+\.[^\s@]+)?$/, { message: 'E-mail address is not valid' }) @MaxLength(120) email?: string;
   @IsOptional() @IsString() @Length(2, 120) fullName?: string;
   @IsOptional() @IsString() fullNameAm?: string;
   @IsOptional() @IsDateString() dateOfBirth?: string;
@@ -107,6 +111,7 @@ const DRIVER_SUMMARY = {
   dateOfBirth: true,
   sex: true,
   phone: true,
+  email: true,
   region: true,
   createdAt: true,
 };
@@ -202,7 +207,7 @@ export class DriversService {
       if (!r.verified) throw new BadRequestException(`Fayda verification failed: ${r.reason ?? 'not verified'}`);
     }
     void this.audit.log({ actor, action: 'DRIVER_UPDATE', entity: 'Driver', entityId: id, details: { before: { fullName: d.fullName, dateOfBirth: d.dateOfBirth.toISOString(), phone: d.phone, region: d.region } } });
-    return this.prisma.driver.update({ where: { id }, data: { ...data, dateOfBirth: dto.dateOfBirth ? new Date(dto.dateOfBirth) : undefined }, select: DRIVER_SUMMARY });
+    return this.prisma.driver.update({ where: { id }, data: { ...data, email: dto.email === undefined ? undefined : dto.email.trim().toLowerCase() || null, dateOfBirth: dto.dateOfBirth ? new Date(dto.dateOfBirth) : undefined }, select: DRIVER_SUMMARY });
   }
 
   /**
@@ -297,6 +302,7 @@ export class DriversService {
         sex: dto.sex,
         phone: dto.phone,
         alternatePhone: dto.alternatePhone,
+        email: dto.email?.trim().toLowerCase() || undefined,
         faydaKycAt: kycAt,
         region: dto.region ?? actor.region ?? undefined,
         educationLevel: dto.educationLevel,

@@ -8,6 +8,7 @@ import { usePagination } from '@/components/Pagination';
 import { ErrorBox, Feedback, Field, formData, useAction, useApi } from '@/components/ui';
 import { api, fmtDate } from '@/lib/api';
 import { SessionUser, useAuth } from '@/lib/auth';
+import { confirmDialog } from '@/components/ConfirmDialog';
 
 const STATUSES = ['OPEN', 'RESOLVED', 'ESCALATED', 'CLOSED'] as const;
 const MODULES: { value: string; label: string }[] = [
@@ -410,8 +411,8 @@ export default function ComplaintsPage() {
                   <button
                     className="danger"
                     disabled={act.busy}
-                    onClick={() => {
-                      if (!window.confirm(`Close complaint ${c.number}? It can no longer be escalated.`)) return;
+                    onClick={async () => {
+                      if (!(await confirmDialog(`Close complaint ${c.number}? It can no longer be escalated.`))) return;
                       void act.run(async () => {
                         const r = await api(`/complaints/${c.id}/close`, { method: 'POST' });
                         afterAction();

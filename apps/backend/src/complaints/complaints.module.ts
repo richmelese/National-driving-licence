@@ -61,7 +61,7 @@ export class ComplaintsService {
       },
       include: { events: true },
     });
-    await this.notifications.sms(dto.complainantPhone, `Complaint ${c.number} received. A decision is due by ${c.dueAt.toISOString().slice(0, 10)}.`, { entity: 'Complaint', entityId: c.id });
+    await this.notifications.notify('complaint.received', { name: c.complainantName, phone: dto.complainantPhone }, { number: c.number, dueDate: c.dueAt.toISOString().slice(0, 10) }, { entity: 'Complaint', entityId: c.id });
     return c;
   }
 
@@ -89,7 +89,7 @@ export class ComplaintsService {
       data: { status: dto.resolved ? ComplaintStatus.RESOLVED : ComplaintStatus.OPEN, events: { create: { level: c.level, action: dto.resolved ? 'RESOLVED' : 'DECIDED', note: dto.decision, actorId: actor.id } } },
       include: { events: { orderBy: { at: 'asc' } } },
     });
-    await this.notifications.sms(c.complainantPhone, `Decision on complaint ${c.number}: ${dto.decision}. If you disagree you may escalate it.`, { entity: 'Complaint', entityId: c.id });
+    await this.notifications.notify('complaint.decided', { name: c.complainantName, phone: c.complainantPhone }, { number: c.number, decision: dto.decision }, { entity: 'Complaint', entityId: c.id });
     return updated;
   }
 

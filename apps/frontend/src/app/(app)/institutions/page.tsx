@@ -8,6 +8,7 @@ import { usePagination } from '@/components/Pagination';
 import { Badge, ErrorBox, Feedback, Field, formData, useAction, useApi } from '@/components/ui';
 import { api, fmtDate } from '@/lib/api';
 import { hasRole, useAuth } from '@/lib/auth';
+import { confirmDialog } from '@/components/ConfirmDialog';
 
 type InstitutionType = 'TEST_CENTRE' | 'TRAINING_INSTITUTION' | 'HEALTH_FACILITY' | 'HOSPITAL_MEDICAL_BOARD';
 type Accreditation = 'ACCREDITED' | 'EXPIRING' | 'EXPIRED' | 'NOT_ACCREDITED' | 'SUSPENDED';
@@ -510,11 +511,11 @@ function InstitutionDetailView({
           <div>
             <h3 style={{ marginTop: 0 }}>{d.active ? 'Suspend institution' : 'Reinstate institution'}</h3>
             <form
-              onSubmit={(e) => {
+              onSubmit={async (e) => {
                 const form = e.currentTarget;
                 const f = formData(e);
                 const next = !d.active;
-                if (!next && !confirm(`Suspend ${d.name}? It will no longer be able to submit records and its staff will be notified.`)) return;
+                if (!next && !(await confirmDialog(`Suspend ${d.name}? It will no longer be able to submit records and its staff will be notified.`))) return;
                 void act.run(async () => {
                   const r = await api(`/institutions/${d.id}/status`, { body: { active: next, reason: f.reason } });
                   form.reset();
@@ -568,8 +569,8 @@ function ExaminerRow({
           ) : canApprove ? (
             <button
               disabled={act.busy}
-              onClick={() => {
-                if (confirm(`Approve ${e.fullName} as an independent examiner? They will be able to conduct and record tests.`))
+              onClick={async () => {
+                if (await confirmDialog(`Approve ${e.fullName} as an independent examiner? They will be able to conduct and record tests.`))
                   void act.run(async () => { const r = await api(`/institutions/examiners/${e.id}/approve`, { method: 'POST' }); onDone(); return r; }, `${e.fullName} approved as examiner`);
               }}
             >

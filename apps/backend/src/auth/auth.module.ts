@@ -115,7 +115,7 @@ export class AuthService {
       where: { id: user.id },
       data: { otpHash: this.otpDigest(user.id, code), otpExpiresAt: new Date(Date.now() + OTP_MINUTES * 60_000), otpAttempts: 0 },
     });
-    await this.notifications.email(user.email, `Your sign-in code is ${code}. It expires in ${OTP_MINUTES} minutes. Never share it.`, { entity: 'User', entityId: user.id });
+    await this.notifications.notify('security.signin_code', { name: user.fullName, email: user.email }, { code, minutes: OTP_MINUTES }, { entity: 'User', entityId: user.id });
     const challenge = await this.jwt.signAsync({ sub: user.id, purpose: 'otp' }, { expiresIn: `${OTP_MINUTES}m` });
     return { otpRequired: true, challenge, sentTo: user.email.replace(/^(.).*(@.*)$/, '$1•••$2') };
   }

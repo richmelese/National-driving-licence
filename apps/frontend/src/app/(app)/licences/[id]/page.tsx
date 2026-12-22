@@ -10,6 +10,7 @@ import { Badge, ErrorBox, Feedback, Field, formData, useAction, useApi } from '@
 import { api, ApiError, fmtDate } from '@/lib/api';
 import { REPRINT_REASON_LABEL } from '@/lib/card-print';
 import { hasRole, useAuth } from '@/lib/auth';
+import { alertDialog, confirmDialog } from '@/components/ConfirmDialog';
 
 const CARD_EVENTS: Record<string, { label: string; tone: string }> = {
   CARD_PRINTED: { label: 'Card printed', tone: 'ok' },
@@ -117,7 +118,7 @@ export default function LicenceDetail({ params }: { params: Promise<{ id: string
             <div className="card">
               <h2>Replace a lost, stolen or damaged card</h2>
               <p className="muted">The current card is cancelled immediately when the application is opened: its QR stops verifying.</p>
-              <form onSubmit={(e) => { const f = formData(e); if (f.decl !== 'on') { window.alert('The holder must make the declaration.'); return; } void openApp({ type: 'REPLACEMENT', faydaNumber: f.faydaNumber, lossDeclaration: true, replaceReason: f.reason ?? 'LOST' }, 'Replacement application opened; the previous card is cancelled'); }}>
+              <form onSubmit={(e) => { const f = formData(e); if (f.decl !== 'on') { void alertDialog('The loss declaration is required', { tone: 'warn', detail: 'Tick the box to confirm the holder declares the card was lost, stolen or damaged.' }); return; } void openApp({ type: 'REPLACEMENT', faydaNumber: f.faydaNumber, lossDeclaration: true, replaceReason: f.reason ?? 'LOST' }, 'Replacement application opened; the previous card is cancelled'); }}>
                 <div className="row">
                   <Field label="Fayda number (re-verification)"><input name="faydaNumber" required /></Field>
                   <Field label="Reason"><select name="reason"><option value="LOST">Lost</option><option value="STOLEN">Stolen</option><option value="DAMAGED">Damaged</option></select></Field>
@@ -131,7 +132,7 @@ export default function LicenceDetail({ params }: { params: Promise<{ id: string
             <div className="card">
               <h2>Suspend, reinstate or revoke</h2>
               <p className="muted">Decision of the licensing approver (L2). The status is shared immediately with police verification and the penalty system.</p>
-              <form onSubmit={(e) => { const f = formData(e); if (f.action === 'revoke' && !window.confirm('Revoke this licence? This cannot be undone.')) return; void post(`/licences/${l.id}/${f.action}`, { reason: f.reason, until: f.until }, 'Status updated'); }}>
+              <form onSubmit={async (e) => { const f = formData(e); if (f.action === 'revoke' && !(await confirmDialog('Revoke this licence? This cannot be undone.'))) return; void post(`/licences/${l.id}/${f.action}`, { reason: f.reason, until: f.until }, 'Status updated'); }}>
                 <div className="row">
                   <Field label="Action">
                     <select name="action"><option value="suspend">Suspend</option><option value="reinstate">Reinstate</option><option value="revoke">Revoke</option></select>

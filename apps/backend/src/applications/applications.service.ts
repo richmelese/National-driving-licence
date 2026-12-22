@@ -182,6 +182,12 @@ export class ApplicationsService {
     }
 
     const app = await this.prisma.licenceApplication.create({ data: { ...data, eligibility: { eligible: false, reasons: ['Not yet checked'], checkedAt: new Date().toISOString(), facts } as unknown as Prisma.InputJsonValue } });
+    await this.notifications.notify(
+      'application.received',
+      { name: driver.fullName, phone: driver.phone, email: driver.email },
+      { applicationNumber: app.applicationNumber, type: TYPE_LABEL[app.type] },
+      { entity: 'LicenceApplication', entityId: app.id },
+    );
     return this.refresh(app, actor);
   }
 
@@ -319,16 +325,17 @@ export class ApplicationsService {
       await this.prisma.licenceApplication.update({ where: { id }, data: { status: ApplicationStatus.ELIGIBLE, approvedById: null, approvedAt: null } });
       throw e;
     }
-    const licence = await this.prisma.licence.findUniqueOrThrow({ where: { id: licenceId }, include: { driver: { select: { phone: true } } } });
+    const licence = await this.prisma.licence.findUniqueOrThrow({ where: { id: licenceId }, include: { driver: { select: { fullName: true, phone: true, email: true } } } });
     const signedAt = now.toISOString();
     const decision = { signature: this.signing.signData(`${app.applicationNumber}|${app.type}|${licence.licenceNumber}|${licence.cardVersion}|${actor.id}|${signedAt}`), signedAt };
     await this.prisma.licenceApplication.update({
       where: { id },
       data: { licenceId, cardVersion: licence.cardVersion, eligibility: { ...this.elig(app), decision } as unknown as Prisma.InputJsonValue },
     });
-    await this.notifications.sms(
-      licence.driver.phone,
-      `Your ${TYPE_LABEL[app.type]} application ${app.applicationNumber} was approved (licence ${licence.licenceNumber}). We will tell you when the card is ready for collection.`,
+    await this.notifications.notify(
+      'application.approved',
+      { name: licence.driver.fullName, phone: licence.driver.phone, email: licence.driver.email },
+      { applicationNumber: app.applicationNumber, type: TYPE_LABEL[app.type], licenceNumber: licence.licenceNumber },
       { entity: 'LicenceApplication', entityId: id },
     );
     return this.get(id, actor);
@@ -358,8 +365,13 @@ export class ApplicationsService {
     if (!OPEN.includes(app.status)) throw new BadRequestException(`Application is ${app.status}`);
     const r = await this.prisma.licenceApplication.updateMany({ where: { id, status: { in: OPEN } }, data: { status: ApplicationStatus.REJECTED, rejectedReason: reason, approvedById: actor.id, approvedAt: new Date() } });
     if (!r.count) throw new ConflictException('The application was decided by someone else');
-    const driver = await this.prisma.driver.findUnique({ where: { id: app.driverId }, select: { phone: true } });
-    await this.notifications.sms(driver?.phone, `Your ${TYPE_LABEL[app.type]} application ${app.applicationNumber} was rejected: ${reason}. You may complain to the licensing authority.`, { entity: 'LicenceApplication', entityId: id });
+    const driver = await this.prisma.driver.findUnique({ where: { id: app.driverId }, select: { fullName: true, phone: true, email: true } });
+    await this.notifications.notify(
+      'application.rejected',
+      { name: driver?.fullName, phone: driver?.phone, email: driver?.email },
+      { applicationNumber: app.applicationNumber, type: TYPE_LABEL[app.type], reason },
+      { entity: 'LicenceApplication', entityId: id },
+    );
     return this.get(id, actor);
   }
 
@@ -380,7 +392,7 @@ export class ApplicationsService {
     const app = await this.load(id, actor);
     if (app.status !== ApplicationStatus.PRINTED) throw new BadRequestException(`Only printed cards are handed over (status ${app.status})`);
     if (!dto.identityConfirmed) throw AppException.badRequest('CARD_IDENTITY_NOT_CONFIRMED', "Confirm the collector's identity before handing over the card");
-    const licence = await this.prisma.licence.findUniqueOrThrow({ where: { id: app.licenceId! }, include: { driver: { select: { phone: true } } } });
+    const licence = await this.prisma.licence.findUniqueOrThrow({ where: { id: app.licenceId! }, include: { driver: { select: { fullName: true, phone: true, email: true } } } });
     if (licence.cardVersion !== app.cardVersion) {
       throw AppException.conflict('CARD_VERSION_STALE', 'The card version changed after printing — ask a supervisor to authorise a reprint (reason VERSION_CHANGED).', {
         printedVersion: app.cardVersion,
@@ -404,9 +416,10 @@ export class ApplicationsService {
         },
       });
     });
-    await this.notifications.sms(
-      licence.driver.phone,
-      `Your licence card ${licence.licenceNumber} was collected on ${now.toISOString().slice(0, 10)}. If you did not collect it, contact the licensing office.`,
+    await this.notifications.notify(
+      'application.card_collected',
+      { name: licence.driver.fullName, phone: licence.driver.phone, email: licence.driver.email },
+      { licenceNumber: licence.licenceNumber, date: now.toISOString().slice(0, 10) },
       { entity: 'LicenceApplication', entityId: id },
     );
     return this.get(id, actor);

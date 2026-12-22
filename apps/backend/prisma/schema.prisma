@@ -213,6 +213,8 @@ model Driver {
   phone                String?
   /// Second contact number given by the driver (not from Fayda).
   alternatePhone       String?
+  /// Optional; used for e-mail notifications (SMS goes to `phone`).
+  email                String?
   /// Phone, name, sex, date of birth and region were filled from Fayda eKYC (OTP approved by the holder).
   faydaKycAt           DateTime?
   region               String?
@@ -1016,10 +1018,41 @@ model Notification {
   channel   String
   recipient String
   message   String
+  /// E-mail subject line; null for SMS.
+  subject   String?
+  /// Template key (e.g. licence.suspended) the message was built from.
+  template  String?
   status    String   @default("SENT")
   entity    String?
   entityId  String?
   at        DateTime @default(now())
+
+  @@index([template])
+}
+
+/// Admin overrides of the built-in message templates; a missing row means the default text is used.
+model NotificationTemplate {
+  key          String   @id
+  smsEnabled   Boolean  @default(true)
+  emailEnabled Boolean  @default(true)
+  smsBody      String
+  emailSubject String
+  emailBody    String
+  /// OFFICIAL | FRIENDLY | URGENT | MINIMAL — layout and tone of the e-mail.
+  style        String   @default("OFFICIAL")
+  updatedAt    DateTime @updatedAt
+  updatedById  String?
+}
+
+/// Single row (id = 1): sender details shared by every message.
+model NotificationSetting {
+  id           Int      @id @default(1)
+  senderName   String   @default("Ministry of Logistics")
+  smsSignature String   @default("MoL")
+  supportPhone String   @default("")
+  emailFooter  String   @default("This is an automatic message from the National Driver Licensing & Window Tint Permit System. Please do not reply.")
+  updatedAt    DateTime @updatedAt
+  updatedById  String?
 }
 
 // ───────────────────────────── Licence application pipeline (W6.5–W6.7) ─────────────────────────────

@@ -70,7 +70,7 @@ export class ReportsService {
     ]);
 
     return {
-      scope: region ?? 'National',
+      scope: national ? 'National' : user.region ?? 'No region assigned',
       generatedAt: now,
       drivers,
       licences: { byStatus: toMap(licencesByStatus, 'status'), byRegion: toMap(licencesByRegion, 'region'), activeByCategory: toMap(grants, 'category'), activeByCode },

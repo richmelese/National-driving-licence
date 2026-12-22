@@ -4,6 +4,7 @@ import { CATEGORY_DEFINITIONS, LICENCE_CATEGORIES } from '@dms/shared';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useEffect, useMemo, useState } from 'react';
+import { ApplicationGuide } from '@/components/ApplicationGuide';
 import { DriverPicker, PickedDriver } from '@/components/DriverPicker';
 import { Icon } from '@/components/Icons';
 import { useServerPagination } from '@/components/Pagination';
@@ -12,6 +13,7 @@ import { Badge, ErrorBox, Feedback, Field, formData, useAction, useApi } from '@
 import { api, fmtDate } from '@/lib/api';
 import { hasRole, useAuth } from '@/lib/auth';
 import { useI18n } from '@/lib/i18n';
+import { alertDialog, promptDialog } from '@/components/ConfirmDialog';
 
 const STATUSES = ['APPLIED', 'ELIGIBLE', 'APPROVED', 'PRINTED', 'COLLECTED', 'REJECTED', 'CANCELLED'] as const;
 const TYPES = ['NEW_CATEGORY', 'RENEWAL', 'REPLACEMENT', 'LEGACY_CONVERSION', 'FOREIGN_CONVERSION'] as const;
@@ -133,6 +135,8 @@ export default function ApplicationsPage() {
         </div>
       )}
 
+      <ApplicationGuide type={newType} onType={setNewType} />
+
       {l1 && (
         <div className="card">
           <div className="card-head">
@@ -154,7 +158,7 @@ export default function ApplicationsPage() {
               }
               if (newType === 'REPLACEMENT') {
                 if (f.decl !== 'on') {
-                  window.alert('The holder must make the loss declaration.');
+                  void alertDialog('The loss declaration is required', { tone: 'warn', detail: 'Tick the box to confirm the holder declares the card was lost, stolen or damaged.' });
                   return;
                 }
                 Object.assign(body, { faydaNumber: f.faydaNumber, lossDeclaration: true, replaceReason: f.reason });
@@ -329,8 +333,15 @@ export default function ApplicationsPage() {
                           <button
                             className="danger"
                             disabled={act.busy || own}
-                            onClick={() => {
-                              const reason = prompt('Reason for rejection');
+                            onClick={async () => {
+                              const reason = await promptDialog(`Reject ${a.applicationNumber}?`, {
+                                detail: 'The applicant is told the reason by SMS. A rejected application cannot be re-opened.',
+                                label: 'Reason for rejection',
+                                placeholder: 'e.g. Medical certificate does not match the driver',
+                                minLength: 3,
+                                confirmLabel: 'Reject application',
+                                tone: 'danger',
+                              });
                               if (reason) void post(`/applications/${a.id}/reject`, { reason }, `${a.applicationNumber} rejected`);
                             }}
                           >

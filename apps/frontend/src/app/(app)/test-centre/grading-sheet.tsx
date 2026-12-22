@@ -7,6 +7,7 @@ import { Icon } from '@/components/Icons';
 import { ErrorBox, Field, useAction, useApi } from '@/components/ui';
 import { api, ApiError, fmtDate } from '@/lib/api';
 import { fmtDateTime } from './parts';
+import { confirmDialog } from '@/components/ConfirmDialog';
 
 export interface GradingSheet {
   criteria: { code: string; label: string; maxPoints: number; points: number; note?: string }[];
@@ -161,10 +162,10 @@ export function GradingSheetForm({ booking, onClose, onDone }: { booking: Candid
     );
   };
 
-  const submit = (e: React.FormEvent) => {
+  const submit = async (e: React.FormEvent) => {
     e.preventDefault();
     const what = incomplete ? 'INCOMPLETE' : `${live.passed ? 'PASS' : 'FAIL'} (${live.score}%)`;
-    if (!window.confirm(`Record ${what} for ${booking.driver?.fullName}? The result goes to the national database and cannot be changed.`)) return;
+    if (!(await confirmDialog(`Record ${what} for ${booking.driver?.fullName}? The result goes to the national database and cannot be changed.`))) return;
     void save.run(async () => {
       const evidence = { cameraRef: cameraRef.trim() || undefined, gpsLat: gps?.lat, gpsLng: gps?.lng };
       const r = await api<SheetResult>(`/test-bookings/${booking.id}/practical-result`, {

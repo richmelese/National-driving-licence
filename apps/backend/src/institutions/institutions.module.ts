@@ -154,11 +154,11 @@ export class InstitutionsService {
   }
 
   async suspend(id: string, dto: SuspendDto) {
-    const org = await this.prisma.organization.findUnique({ where: { id }, include: { users: { select: { email: true } } } });
+    const org = await this.prisma.organization.findUnique({ where: { id }, include: { users: { select: { email: true, fullName: true } } } });
     if (!org || !(ACCREDITED_TYPES as readonly string[]).includes(org.type)) throw new NotFoundException('Institution not found');
     const updated = await this.prisma.organization.update({ where: { id }, data: { active: dto.active, accreditationNote: dto.reason } });
     for (const u of org.users) {
-      await this.notifications.email(u.email, `${org.name} has been ${dto.active ? 'reinstated' : 'suspended'} by the Ministry of Logistics: ${dto.reason}`, { entity: 'Organization', entityId: id });
+      await this.notifications.notify('staff.institution_status', { name: u.fullName, email: u.email }, { orgName: org.name, action: dto.active ? 'reinstated' : 'suspended', reason: dto.reason }, { entity: 'Organization', entityId: id });
     }
     return updated;
   }

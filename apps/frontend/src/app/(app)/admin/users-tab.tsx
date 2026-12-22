@@ -7,6 +7,7 @@ import { Badge, ErrorBox, Field, formData, useAction } from '@/components/ui';
 import { api, fmtDate } from '@/lib/api';
 import { useI18n } from '@/lib/i18n';
 import { Drawer, Kpi, Search, ago, downloadCsv, initials } from './admin-ui';
+import { alertDialog, confirmDialog } from '@/components/ConfirmDialog';
 
 const PASSWORD_HINT = 'At least 10 characters with upper and lower case letters, a digit and a symbol';
 const label = (r: string) => ROLE_LABELS[r as Role] ?? r;
@@ -140,8 +141,8 @@ export function UsersTab({ users, orgs, act }: { users: { data: any[] | null; er
                         {locked && <button className="secondary" onClick={() => void done('Account unlocked')(() => api(`/admin/users/${u.id}/unlock`, { method: 'POST' }))}>Unlock</button>}
                         <button
                           className={u.active ? 'danger' : 'secondary'}
-                          onClick={() => {
-                            if (!u.active || confirm(`Revoke access for ${u.fullName}? They are signed out at their next request.`))
+                          onClick={async () => {
+                            if (!u.active || (await confirmDialog(`Revoke access for ${u.fullName}? They are signed out at their next request.`)))
                               void done(u.active ? 'Access revoked' : 'Access restored')(() => api(`/admin/users/${u.id}`, { method: 'PATCH', body: { active: !u.active } }));
                           }}
                         >
@@ -165,7 +166,7 @@ export function UsersTab({ users, orgs, act }: { users: { data: any[] | null; er
           <form
             onSubmit={(e) => {
               const f = formData(e);
-              if (f.password !== f.confirm) { alert('The passwords do not match'); return; }
+              if (f.password !== f.confirm) { void alertDialog('The passwords do not match', { tone: 'warn', detail: 'Type the same password in both boxes.' }); return; }
               void done('Temporary password set; the user must change it at next sign-in')(() => api(`/admin/users/${panel.user.id}/reset-password`, { body: { password: f.password } }));
             }}
           >

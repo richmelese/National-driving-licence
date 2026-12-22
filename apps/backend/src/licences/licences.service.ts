@@ -419,6 +419,17 @@ export class LicencesService {
       this.prisma.licenceEvent.create({ data: { licenceId, type, reason: dto.reason, actorId: actor.id, data: dto.until ? { until: dto.until } : undefined } }),
     ]);
     // Status is shared immediately with the penalty system and traffic police via the verification API.
+    // The holder is told by SMS / e-mail (templates licence.suspended, licence.revoked, licence.reinstated).
+    const driver = await this.prisma.driver.findUnique({ where: { id: licence.driverId }, select: { fullName: true, phone: true, email: true } });
+    const ref = { entity: 'Licence', entityId: licenceId };
+    const to = { name: driver?.fullName, phone: driver?.phone, email: driver?.email };
+    if (status === LicenceStatus.SUSPENDED) {
+      await this.notifications.notify('licence.suspended', to, { licenceNumber: licence.licenceNumber, reason: dto.reason, until: dto.until ? String(dto.until).slice(0, 10) : 'further notice' }, ref);
+    } else if (status === LicenceStatus.REVOKED) {
+      await this.notifications.notify('licence.revoked', to, { licenceNumber: licence.licenceNumber, reason: dto.reason }, ref);
+    } else if (status === LicenceStatus.ACTIVE && licence.status !== LicenceStatus.ACTIVE) {
+      await this.notifications.notify('licence.reinstated', to, { licenceNumber: licence.licenceNumber, reason: dto.reason }, ref);
+    }
     // If a driver named on a tint permit loses their licence, the permit holder is notified (§5.6).
     if (status === LicenceStatus.SUSPENDED || status === LicenceStatus.REVOKED) {
       const permits = await this.prisma.tintPermitDriver.findMany({
@@ -426,7 +437,14 @@ export class LicencesService {
         include: { permit: { include: { holder: true } } },
       });
       for (const pd of permits) {
-        await this.notifications.sms(pd.permit.holder.phone, `A driver named on tint permit ${pd.permit.permitNumber} (licence ${licence.licenceNumber}) is now ${status}.`);
+        if (pd.permit.holderId === licence.driverId) continue; // already told above
+        const h = pd.permit.holder;
+        await this.notifications.notify(
+          'licence.tint_driver_status',
+          { name: h.fullName, phone: h.phone, email: h.email },
+          { permitNumber: pd.permit.permitNumber, licenceNumber: licence.licenceNumber, status },
+          { entity: 'TintPermit', entityId: pd.permit.id },
+        );
       }
     }
     return this.get(licenceId);
@@ -469,7 +487,13 @@ export class LicencesService {
     to.setDate(to.getDate() + 1);
     const soon = await this.prisma.licenceCategoryGrant.findMany({ where: { status: GrantStatus.ACTIVE, expiresAt: { gte: from, lt: to } }, include: { licence: { include: { driver: true } } } });
     for (const g of soon) {
-      await this.notifications.sms(g.licence.driver.phone, `Your ${g.category} licence category (${g.licence.licenceNumber}) expires on ${g.expiresAt.toISOString().slice(0, 10)}. Please renew.`, { entity: 'Licence', entityId: g.licenceId });
+      const d = g.licence.driver;
+      await this.notifications.notify(
+        'licence.expiry_reminder',
+        { name: d.fullName, phone: d.phone, email: d.email },
+        { category: g.category, licenceNumber: g.licence.licenceNumber, expiresAt: g.expiresAt.toISOString().slice(0, 10), days: RENEWAL_REMINDER_DAYS },
+        { entity: 'Licence', entityId: g.licenceId },
+      );
     }
     this.logger.log(`Licence validity: ${expired.count} categories expired, ${lapsed.length} cards expired, ${soon.length} reminders`);
     return { categoriesExpired: expired.count, cardsExpired: lapsed.length, reminders: soon.length };

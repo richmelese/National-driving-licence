@@ -1,9 +1,10 @@
-import { BadRequestException, Body, Controller, ForbiddenException, Get, Injectable, Module, NotFoundException, Param, Patch, Post, Query } from '@nestjs/common';
+import { BadRequestException, Body, Controller, Delete, ForbiddenException, Get, Injectable, Module, NotFoundException, Param, Patch, Post, Put, Query } from '@nestjs/common';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { OrganizationType, Role } from '@prisma/client';
 import * as bcrypt from 'bcryptjs';
-import { ArrayMaxSize, IsArray, IsBoolean, IsDateString, IsEmail, IsEnum, IsOptional, IsString, Matches, MinLength } from 'class-validator';
-import { ORG_ASSIGNABLE_ROLES, roleConflicts } from '@dms/shared';
+import { ArrayMaxSize, IsArray, IsBoolean, IsDateString, IsEmail, IsEnum, IsIn, IsOptional, IsString, Matches, MaxLength, MinLength } from 'class-validator';
+import { COMMON_VARS, NOTIFICATION_STYLES, NotificationStyle, TEMPLATE_BY_KEY, TemplateDef, unknownVars } from '../common/notification-catalog';
+import { ORG_ASSIGNABLE_ROLES, ROLE_LABELS, roleConflicts } from '@dms/shared';
 import { AuthUser, CurrentUser, Roles } from '../common/auth';
 import { NotificationsService } from '../common/notifications.service';
 import { PrismaService } from '../prisma/prisma.service';
@@ -54,6 +55,34 @@ class UpdateOrgDto {
 
 const PASSWORD_RULE = /(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[^A-Za-z0-9])/;
 
+class TemplateDto {
+  @IsBoolean() smsEnabled!: boolean;
+  @IsBoolean() emailEnabled!: boolean;
+  @IsString() @MinLength(5) @MaxLength(480) smsBody!: string;
+  @IsString() @MinLength(3) @MaxLength(200) emailSubject!: string;
+  @IsString() @MinLength(5) @MaxLength(5000) emailBody!: string;
+  @IsIn(NOTIFICATION_STYLES) style!: NotificationStyle;
+}
+
+class PreviewDto {
+  @IsOptional() @IsString() @MaxLength(480) smsBody?: string;
+  @IsOptional() @IsString() @MaxLength(200) emailSubject?: string;
+  @IsOptional() @IsString() @MaxLength(5000) emailBody?: string;
+  @IsOptional() @IsIn(NOTIFICATION_STYLES) style?: NotificationStyle;
+}
+
+class TestSendDto {
+  @IsOptional() @Matches(/^\+?[\d\s-]{9,16}$/, { message: 'Phone: 9 to 16 digits' }) phone?: string;
+  @IsOptional() @IsEmail() email?: string;
+}
+
+class NotificationSettingsDto {
+  @IsString() @MinLength(2) @MaxLength(80) senderName!: string;
+  @IsString() @MaxLength(20) smsSignature!: string;
+  @IsString() @MaxLength(30) supportPhone!: string;
+  @IsString() @MaxLength(400) emailFooter!: string;
+}
+
 class ResetPasswordDto {
   @IsString() @MinLength(10) @Matches(PASSWORD_RULE, { message: 'Password needs upper and lower case letters, a digit and a symbol' }) password!: string;
 }
@@ -69,7 +98,10 @@ const NATIONAL_ONLY: Role[] = [Role.MOL_ADMIN, Role.ORG_ADMIN];
  */
 @Injectable()
 export class UserAdminService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly notifier: NotificationsService,
+  ) {}
 
   private async checkRoles(role: Role, extra: Role[] = [], actor: AuthUser) {
     const all = [role, ...extra];
@@ -127,7 +159,7 @@ export class UserAdminService {
     }
     await this.officerIdFree(dto.officerId);
     if (await this.prisma.user.findUnique({ where: { email: dto.email.toLowerCase() } })) throw new BadRequestException('A user with this e-mail already exists');
-    return this.prisma.user.create({
+    const created = await this.prisma.user.create({
       data: {
         ...rest,
         organizationId,
@@ -139,6 +171,8 @@ export class UserAdminService {
       },
       select: USER_SELECT,
     });
+    await this.notifier.notify('staff.account_created', { name: dto.fullName, email: dto.email.toLowerCase() }, { email: dto.email.toLowerCase(), role: ROLE_LABELS[dto.role] ?? dto.role }, { entity: 'User', entityId: (created as { id: string }).id });
+    return created;
   }
 
   async update(id: string, dto: UpdateUserDto, actor: AuthUser) {
@@ -269,6 +303,97 @@ export class AdminController {
       byStatus: Object.fromEntries(byStatus.map((g) => [g.status, g._count._all])),
       last24h,
     };
+  }
+
+  // ─────────── Message templates ───────────
+
+  /** Every message the system sends, with the current (default or edited) text. */
+  @Get('notification-templates')
+  async templates() {
+    const [templates, settings, sent] = await Promise.all([
+      this.notifier.templates(),
+      this.notifier.settings(),
+      this.prisma.notification.groupBy({ by: ['template'], where: { template: { not: null } }, _count: { _all: true }, _max: { at: true } }),
+    ]);
+    const stats = new Map(sent.map((g) => [g.template, { sent: g._count._all, lastSentAt: g._max.at }]));
+    return {
+      settings,
+      styles: NOTIFICATION_STYLES,
+      commonVars: COMMON_VARS,
+      templates: [...templates.values()].map((t) => ({
+        key: t.def.key,
+        group: t.def.group,
+        name: t.def.name,
+        trigger: t.def.trigger,
+        audience: t.def.audience,
+        required: !!t.def.required,
+        vars: t.def.vars,
+        smsEnabled: t.smsEnabled,
+        emailEnabled: t.emailEnabled,
+        smsBody: t.smsBody,
+        emailSubject: t.emailSubject,
+        emailBody: t.emailBody,
+        style: t.style,
+        customized: t.customized,
+        updatedAt: t.updatedAt,
+        defaults: { smsEnabled: t.def.channels.sms, emailEnabled: t.def.channels.email, smsBody: t.def.sms, emailSubject: t.def.emailSubject, emailBody: t.def.email, style: t.def.style },
+        sent: stats.get(t.def.key)?.sent ?? 0,
+        lastSentAt: stats.get(t.def.key)?.lastSentAt ?? null,
+      })),
+    };
+  }
+
+  @Put('notification-templates/:key')
+  async saveTemplate(@Param('key') key: string, @Body() dto: TemplateDto, @CurrentUser() u: AuthUser) {
+    const def = this.templateDef(key);
+    const bad = [...unknownVars(dto.smsBody, def), ...unknownVars(dto.emailSubject, def), ...unknownVars(dto.emailBody, def)];
+    if (bad.length) throw new BadRequestException(`Unknown placeholder(s): ${[...new Set(bad)].map((v) => `{{${v}}}`).join(', ')}. Use only the variables listed for this message.`);
+    if (def.required && (!dto.smsEnabled !== !def.channels.sms || !dto.emailEnabled !== !def.channels.email)) throw new BadRequestException('Security codes cannot be switched off');
+    const data = { ...dto, updatedById: u.id };
+    await this.prisma.notificationTemplate.upsert({ where: { key }, create: { key, ...data }, update: data });
+    this.notifier.invalidate();
+    return { saved: true };
+  }
+
+  /** Back to the built-in text. */
+  @Delete('notification-templates/:key')
+  async resetTemplate(@Param('key') key: string) {
+    this.templateDef(key);
+    await this.prisma.notificationTemplate.deleteMany({ where: { key } });
+    this.notifier.invalidate();
+    return { reset: true };
+  }
+
+  /** Renders the (unsaved) text with sample values. */
+  @Post('notification-templates/:key/preview')
+  async previewTemplate(@Param('key') key: string, @Body() dto: PreviewDto) {
+    const def = this.templateDef(key);
+    const cur = (await this.notifier.templates()).get(key)!;
+    const t = { def, smsBody: dto.smsBody ?? cur.smsBody, emailSubject: dto.emailSubject ?? cur.emailSubject, emailBody: dto.emailBody ?? cur.emailBody, style: dto.style ?? cur.style };
+    const unknown = [...new Set([...unknownVars(t.smsBody, def), ...unknownVars(t.emailSubject, def), ...unknownVars(t.emailBody, def)])];
+    return { ...this.notifier.render(t, await this.notifier.settings()), unknown };
+  }
+
+  /** Sends the saved message with sample values to a test phone / e-mail. */
+  @Post('notification-templates/:key/test')
+  async testTemplate(@Param('key') key: string, @Body() dto: TestSendDto) {
+    this.templateDef(key);
+    if (!dto.phone && !dto.email) throw new BadRequestException('Give a phone number, an e-mail address or both');
+    return this.notifier.sendTest(key, dto);
+  }
+
+  @Put('notification-settings')
+  async saveNotificationSettings(@Body() dto: NotificationSettingsDto, @CurrentUser() u: AuthUser) {
+    const data = { ...dto, updatedById: u.id };
+    await this.prisma.notificationSetting.upsert({ where: { id: 1 }, create: { id: 1, ...data }, update: data });
+    this.notifier.invalidate();
+    return this.notifier.settings();
+  }
+
+  private templateDef(key: string): TemplateDef {
+    const def = TEMPLATE_BY_KEY.get(key);
+    if (!def) throw new NotFoundException('Message template not found');
+    return def;
   }
 
   @Post('notifications/:id/resend')

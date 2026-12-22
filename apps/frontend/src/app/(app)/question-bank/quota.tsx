@@ -7,6 +7,7 @@ import { usePagination } from '@/components/Pagination';
 import { ErrorBox, Feedback, Field, useAction, useApi } from '@/components/ui';
 import { api } from '@/lib/api';
 import { apportion, equalShares, Topic, TOPIC_COLORS, topicName } from './shared';
+import { confirmDialog } from '@/components/ConfirmDialog';
 
 interface Blueprint {
   category: string;
@@ -299,8 +300,8 @@ function QuotaEditor({ category, canEdit, topics, onSaved, onClose }: { category
                 type="button"
                 className="danger"
                 disabled={save.busy}
-                onClick={() =>
-                  window.confirm(`Delete the ${category} blueprint? Tests fall back to random drawing.`) &&
+                onClick={async () =>
+                  (await confirmDialog(`Delete the ${category} blueprint? Tests fall back to random drawing.`)) &&
                   void save.run(async () => {
                     await api(`/test-blueprints/${category}`, { method: 'DELETE' });
                     onSaved();

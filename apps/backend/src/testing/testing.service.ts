@@ -386,11 +386,12 @@ export class TestingService {
     });
     if (!result) return null;
     const { g, r } = result;
-    const driver = await this.prisma.driver.findUnique({ where: { id: s.driverId }, select: { phone: true } });
+    const driver = await this.prisma.driver.findUnique({ where: { id: s.driverId }, select: { fullName: true, phone: true, email: true } });
     const how = status === WrittenTestStatus.TIMED_OUT ? ' (time limit reached)' : status === WrittenTestStatus.TERMINATED ? ' (ended at the proctoring violation limit)' : '';
-    await this.notifications.sms(
-      driver?.phone,
-      `Written test ${s.category}: ${g.passed ? 'PASSED' : 'NOT PASSED'} — ${g.score}% (pass mark ${s.passMark}%)${how}.${g.passed ? ' You may now book the practical test.' : ' You may book a re-test.'}`,
+    await this.notifications.notify(
+      g.passed ? 'test.written_passed' : 'test.written_failed',
+      { name: driver?.fullName, phone: driver?.phone, email: driver?.email },
+      { category: s.category, score: g.score, passMark: s.passMark, how },
       { entity: 'TestResult', entityId: r.id },
     );
     return {

@@ -185,10 +185,12 @@ export class CardPrintService {
       throw e;
     }
 
-    await this.notifications.sms(l.driver.phone, `Your licence card (${l.licenceNumber}, application ${app.applicationNumber}) is ready for collection. Bring your Fayda ID.`, {
-      entity: 'LicenceApplication',
-      entityId: app.id,
-    });
+    await this.notifications.notify(
+      'application.card_ready',
+      { name: l.driver.fullName, phone: l.driver.phone, email: l.driver.email },
+      { licenceNumber: l.licenceNumber, applicationNumber: app.applicationNumber },
+      { entity: 'LicenceApplication', entityId: app.id },
+    );
     return { pdf, filename: `${l.licenceNumber}-v${l.cardVersion}.pdf`, serial, cardVersion: l.cardVersion };
   }
 

@@ -1,3 +1,4 @@
+import { alertDialog } from '@/components/ConfirmDialog';
 /**
  * Printable tint-permit documents (portal spec TP6): the electronic certificate (A5 landscape) and
  * the windscreen sticker (85 × 85 mm, printed on tamper-evident security film). Both carry the same
@@ -37,7 +38,7 @@ const BASE_CSS = `
 function openPrintWindow(title: string, pageCss: string, body: string) {
   const w = window.open('', '_blank', 'width=1000,height=800');
   if (!w) {
-    alert('Allow pop-ups for this site to print the document.');
+    void alertDialog('Allow pop-ups to print', { tone: 'warn', detail: 'Your browser blocked the print window. Allow pop-ups for this site, then try again.' });
     return;
   }
   const emblem = `${window.location.origin}/Emblem_of_Ethiopia.svg.webp`;

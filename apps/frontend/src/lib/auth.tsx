@@ -2,7 +2,7 @@
 
 import { Role } from '@dms/shared';
 import { createContext, ReactNode, useCallback, useContext, useEffect, useState } from 'react';
-import { api, getToken, setToken } from './api';
+import { api, ApiError, getToken, setToken } from './api';
 
 export interface SessionUser {
   id: string;
@@ -45,10 +45,31 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       setLoading(false);
       return;
     }
-    api<SessionUser>('/auth/me')
-      .then(setUser)
-      .catch(() => setToken(null))
-      .finally(() => setLoading(false));
+    // A session is dropped only when the server rejects it. If the server cannot be reached (restarting,
+    // network down), keep the session and keep trying, so a short outage does not sign everyone out.
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const load = () =>
+      api<SessionUser>('/auth/me')
+        .then((u) => {
+          if (cancelled) return;
+          setUser(u);
+          setLoading(false);
+        })
+        .catch((e) => {
+          if (cancelled) return;
+          if (e instanceof ApiError && e.code === 'NETWORK') {
+            timer = setTimeout(load, 3000);
+            return;
+          }
+          setToken(null);
+          setLoading(false);
+        });
+    void load();
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
   }, []);
 
   const [challenge, setChallenge] = useState<string | null>(null);

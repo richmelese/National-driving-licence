@@ -7,6 +7,7 @@ import { Feedback, useAction, useApi } from '@/components/ui';
 import { useI18n } from '@/lib/i18n';
 import { AuditTab, HealthTab, JobsTab, KeysTab, OutboxTab } from './ops-tabs';
 import { OrgsTab } from './orgs-tab';
+import { TemplatesTab } from './templates-tab';
 import { UsersTab } from './users-tab';
 
 const TABS: { key: string; label: string; icon: IconName; hint: string }[] = [
@@ -14,6 +15,7 @@ const TABS: { key: string; label: string; icon: IconName; hint: string }[] = [
   { key: 'orgs', label: 'Organizations', icon: 'grid', hint: 'Ministry, bureaus, authorities and partners' },
   { key: 'keys', label: 'QR signing keys', icon: 'key', hint: 'Key ring for signed credentials' },
   { key: 'jobs', label: 'Scheduled jobs', icon: 'calendar', hint: 'Nightly and hourly maintenance' },
+  { key: 'templates', label: 'Message templates', icon: 'bell', hint: 'SMS and e-mail wording, style and channels for every event' },
   { key: 'outbox', label: 'Notification outbox', icon: 'message', hint: 'SMS and e-mail sent by the system' },
   { key: 'health', label: 'System health', icon: 'chart', hint: 'Integrations, sign-ins and lockouts (S1)' },
   { key: 'audit', label: 'Audit trail', icon: 'history', hint: 'Who did what, and when' },
@@ -66,6 +68,7 @@ function AdminConsole() {
         {tab.key === 'orgs' && <OrgsTab orgs={orgs} act={act} />}
         {tab.key === 'keys' && <KeysTab act={act} />}
         {tab.key === 'jobs' && <JobsTab act={act} />}
+        {tab.key === 'templates' && <TemplatesTab act={act} />}
         {tab.key === 'outbox' && <OutboxTab act={act} />}
         {tab.key === 'health' && <HealthTab users={users.data ?? []} act={act} />}
         {tab.key === 'audit' && <AuditTab users={users.data ?? []} />}

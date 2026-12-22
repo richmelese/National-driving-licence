@@ -10,6 +10,7 @@ import { TrainingStatusBar } from '@/components/TrainingStatus';
 import { Badge, ErrorBox, Feedback, Field, formData, useAction, useApi } from '@/components/ui';
 import { api, ApiError, fmtDate } from '@/lib/api';
 import { hasRole, useAuth } from '@/lib/auth';
+import { confirmDialog } from '@/components/ConfirmDialog';
 
 function CategorySelect() {
   return (
@@ -61,7 +62,7 @@ export default function DriverDetail({ params }: { params: Promise<{ id: string 
         NDIN <strong className="mono">{d.ndin}</strong> · {d.fullNameAm} · born {fmtDate(d.dateOfBirth)} · {d.sex} ·{' '}
         {d.faydaLast4 ? `Fayda ••••${d.faydaLast4}` : d.identityVerification}
         {d.faydaKycAt && <span className="badge ok" style={{ marginLeft: 6 }}>Fayda eKYC {fmtDate(d.faydaKycAt)}</span>} · phone {d.phone ?? '—'}
-        {d.alternatePhone && <> · alt. {d.alternatePhone}</>} · education: {eduLabel(d.educationLevel)}
+        {d.alternatePhone && <> · alt. {d.alternatePhone}</>}{d.email && <> · {d.email}</>} · education: {eduLabel(d.educationLevel)}
       </p>
       <Feedback error={act.error} message={act.message} />
       {d.mergedIntoId && (
@@ -270,6 +271,7 @@ export default function DriverDetail({ params }: { params: Promise<{ id: string 
                 <Field label="Date of birth"><input name="dateOfBirth" type="date" defaultValue={fmtDate(d.dateOfBirth)} /></Field>
                 <Field label="Phone"><input name="phone" defaultValue={d.phone ?? ''} /></Field>
                 <Field label="Alternative phone"><input name="alternatePhone" type="tel" defaultValue={d.alternatePhone ?? ''} /></Field>
+                <Field label="E-mail (for notifications)"><input name="email" type="email" defaultValue={d.email ?? ''} /></Field>
               </div>
               <div className="row">
                 <Field label="Region">
@@ -304,9 +306,9 @@ export default function DriverDetail({ params }: { params: Promise<{ id: string 
                   key={x.id}
                   className="row"
                   style={{ alignItems: 'center', borderTop: '1px solid var(--line)', paddingTop: 10, marginTop: 10 }}
-                  onSubmit={(e) => {
+                  onSubmit={async (e) => {
                     const f = formData(e);
-                    if (!confirm(`Merge ${x.ndin} (${x.fullName}) into ${d.ndin}? This cannot be undone.`)) return;
+                    if (!(await confirmDialog(`Merge ${x.ndin} (${x.fullName}) into ${d.ndin}? This cannot be undone.`))) return;
                     void post('/drivers/merge', { primaryId: d.id, duplicateId: x.id, reason: f.reason }, `Merged ${x.ndin} into ${d.ndin}`);
                   }}
                 >
