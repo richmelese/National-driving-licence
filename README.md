@@ -57,17 +57,21 @@ npm run dev:frontend     # web app  → http://localhost:3500
 npm test                 # rule unit tests
 ```
 
-Demo users (password `Password123!`, development only):
+Demo users (password `Password123!`, development only). Role codes follow the portal specification (§3):
 
-| Role | E-mail |
-|---|---|
-| MoL administrator | admin@mol.gov.et |
-| Licensing officer (Addis Ababa) | licensing@aa.gov.et |
-| Training institution / Examiner / Health facility | school@demo.et / examiner@demo.et / health@demo.et |
-| Regional screener / MoL reviewer / Lead Executive / Minister | screener@aa.gov.et / reviewer@mol.gov.et / lead@mol.gov.et / minister@mol.gov.et |
-| Hospital medical board / Tint installer / Inspection station | board@demo.et / installer@demo.et / station@demo.et |
-| Traffic police / Applicant | police@aa.gov.et / applicant@demo.et |
-| MoFA protocol / Federal Police Commission / Appointing institution | protocol@mofa.gov.et / commission@police.gov.et / appointing@demo.et |
+| Code | Role | E-mail |
+|---|---|---|
+| P1/P2 | Applicant (self-service) | applicant@demo.et |
+| L1 / L2 / L3 / L4 | Registration officer / Licensing approver / Card printer / Legacy records officer | licensing@aa.gov.et / approver@aa.gov.et / printer@aa.gov.et / legacy@aa.gov.et |
+| L5 / L6 / L7 / L8 / L9 | Training institution / Test centre manager / Invigilator / Practical examiner / Health facility | school@demo.et / tcmanager@demo.et / invigilator@demo.et / examiner@demo.et / health@demo.et |
+| L10 | Regional bureau supervisor | regional@aa.gov.et |
+| T1–T7 | Tint screener / Medical board / Police commission / MoFA protocol / Appointing institution / Installer / Inspection station | screener@aa.gov.et / board@demo.et / commission@police.gov.et / protocol@mofa.gov.et / appointing@demo.et / installer@demo.et / station@demo.et |
+| M1 / M2 / M3 | Tint reviewer / Lead Executive / Minister | reviewer@mol.gov.et / lead@mol.gov.et / minister@mol.gov.et |
+| M4 / M5 | Licensing supervisor / Master data managers (two, for four-eyes approval) | supervisor@mol.gov.et / masterdata@mol.gov.et, masterdata2@mol.gov.et |
+| M6 | Question author / Question reviewer | author@mol.gov.et / qreviewer@mol.gov.et |
+| M7 / M8 | Auditor / Analyst | auditor@mol.gov.et / analyst@mol.gov.et |
+| E1 / E2 | Traffic police (officer ID `AA-POL-0001`, PIN sign-in after setting a PIN) / Police supervisor | police@aa.gov.et / policesup@aa.gov.et |
+| S1 / S2 | National administrator / Organization administrator (test centre) | admin@mol.gov.et / orgadmin@demo.et |
 
 ## What is implemented (by concept-note section)
 
@@ -93,6 +97,23 @@ Demo users (password `Password123!`, development only):
 | §6 Integration | API keys with scopes for regional DMS (Fayda check, driver status, issue/renew, change feed, legacy batch) and the national penalty system; regional category codes standardized via master data |
 | §6 Reporting | Dashboard, authority activity by region, tint six-monthly, special cases, legacy progress, data quality (duplicates, manual identities, overdue work), alerts — with CSV export and print |
 
+### Portal specification (roles, modules and workflows)
+
+| Area | Implementation |
+|---|---|
+| Public landing page | National emblem, animated sample card, service tiles, QR verification and staff sign-in (`/`) |
+| Sign-in and sessions | Staff one-time code by e-mail after the password (on by default in production, `AUTH_STAFF_OTP`), 15-minute idle timeout for staff, staff accounts unused for 90 days disabled nightly, police officer ID + PIN for the roadside app, expired sessions return to sign-in with the reason |
+| Roles and duties | One person may hold several roles; conflicting pairs (e.g. opener and approver, author and reviewer) are refused; S2 organization administrators grant only the roles of their own organization type |
+| Applicant self-service (`/my`) | Link the account with Fayda number + date of birth; licence, applications, test bookings, conversion appointments, penalty points and complaints; renewal and replacement requests; test booking and cancellation |
+| Licence applications | APPLIED → ELIGIBLE → paid → APPROVED (L2, never the opener) → PRINTED (L3, never the approver) → COLLECTED (identity confirmed); signed decision, payment gateway callback with HMAC signature, SMS at each step |
+| Test centre and CBT | Sessions with seats and rooms, booking with readiness checks, check-in by NDIN/Fayda, invigilator-started CBT in the session language, examiner assignment (independence and Ministry approval enforced), practical results with GPS/camera evidence, centre reports |
+| Question bank | Draft → review → approved → retired; reviewer never the author; all six languages before approval; test blueprints per category checked against the live pool; item statistics |
+| Master data change control | Every change to categories, codes, fees and Annex 3 is a proposal approved by a second person and applied from its effective date; versioned category rules |
+| Examiner approval | Licensing supervisor approves each examiner; a changed professional licence needs fresh approval |
+| Tint additions | Return for correction (30-day deadline), VLT meter register with calibration, overdue alerts to the responsible role and its supervisor, reasoned and audited access to medical and security data, medical board membership |
+| Police | Offline capture queue with exactly-once sync, supervisor report by area, type and sanction step |
+| Reporting | Role-scoped reports (regional and national), auditor's read-only audit trail, S1 system health (integrations, API calls, failed sign-ins, locked accounts) |
+
 ## Assumptions to confirm
 
 These values are not fixed by the concept note. Each sits in one place (`packages/shared/src/enforcement.ts` unless noted) and should be confirmed by the Ministry:
@@ -104,6 +125,10 @@ These values are not fixed by the concept note. Each sits in one place (`package
 - CBT: **20 questions, 45 minutes**, pass mark 80% (`apps/backend/src/testing/testing.module.ts`).
 - Unusual-volume alerts: **20 medical / 5 special-case** applications in 30 days.
 - Late-renewal re-test rules (`apps/backend/src/licences/licences.service.ts`).
+- Staff one-time code valid **5 minutes**, **5** wrong codes void it; staff idle timeout **15 minutes**; accounts disabled after **90 days** unused (`packages/shared/src/index.ts`).
+- All fees are seeded at **0 ETB** (`DEFAULT_FEES`); set the real fees through master-data change control.
+- Tint applications returned for correction close after **30 days** without resubmission; VLT meter calibration valid **12 months**.
+- Offline police records are accepted up to **7 days** after capture.
 - The seeded Annex 3 conversion rules and question bank are **placeholders** — replace them with the official tables and the official question bank.
 
 ## Production deployment

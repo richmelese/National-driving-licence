@@ -1,7 +1,9 @@
 'use client';
 
-import { LICENCE_CATEGORIES } from '@dms/shared';
+import Link from 'next/link';
+import { useRouter } from 'next/navigation';
 import { useState } from 'react';
+import { DriverPicker, PickedDriver } from '@/components/DriverPicker';
 import { Badge, ErrorBox, Feedback, Field, formData, useAction, useApi } from '@/components/ui';
 import { api, fmtDate } from '@/lib/api';
 import { hasRole, useAuth } from '@/lib/auth';
@@ -13,24 +15,38 @@ const BASES = [
   { v: 'PROC_1074_2010', l: 'Proclamation 1074/2010 (Table ሐ)' },
 ];
 
+/**
+ * Legacy licence conversion (W7): the legacy officer (L4) enters and verifies records and flags
+ * suspicious ones; the licensing approver (L2) closes investigations and grants grace; conversion
+ * is a LEGACY_CONVERSION application opened by L1, approved by L2 and printed by L3.
+ */
 export default function LegacyPage() {
   const { t } = useI18n();
   const { user } = useAuth();
+  const router = useRouter();
   const [status, setStatus] = useState('');
   const list = useApi<any[]>(`/legacy-licences${status ? `?status=${status}` : ''}`);
   const rules = useApi<any[]>('/legacy-licences/conversion-rules');
   const act = useAction();
-  const [proposal, setProposal] = useState<{ id: string; data: any } | null>(null);
-  const officer = hasRole(user, 'LICENSING_OFFICER');
-  const reviewer = hasRole(user, 'MOL_REVIEWER');
+  const [proposal, setProposal] = useState<{ rec: any; data: any } | null>(null);
+  const [convDriver, setConvDriver] = useState<PickedDriver | null>(null);
+  const [booking, setBooking] = useState<any | null>(null);
+  const l1 = hasRole(user, 'LICENSING_OFFICER');
+  const entry = hasRole(user, 'LEGACY_OFFICER', 'LICENSING_OFFICER');
+  const approver = hasRole(user, 'LICENSING_APPROVER');
+  const scheduler = hasRole(user, 'MOL_REVIEWER', 'LICENSING_SUPERVISOR');
+  const slotAdmin = hasRole(user, 'LEGACY_OFFICER', 'LICENSING_SUPERVISOR', 'MOL_REVIEWER');
+  const canBook = hasRole(user, 'LEGACY_OFFICER', 'LICENSING_OFFICER');
   const progress = useApi<any>('/legacy-licences/progress');
+  const slots = useApi<any[]>(canBook || slotAdmin ? `/legacy-licences/slots${booking ? `?legacyId=${booking.id}` : ''}` : null);
+  const { data: me } = useApi<any>(slotAdmin ? '/auth/me' : null);
 
   const post = (path: string, body: object, msg: string, after?: () => void) =>
     act.run(async () => {
       const r = await api(path, { body });
       list.reload();
-      rules.reload();
       progress.reload();
+      slots.reload();
       after?.();
       return r;
     }, msg);
@@ -69,29 +85,72 @@ export default function LegacyPage() {
         </div>
       )}
 
-      {officer && (
-        <div className="card">
-          <h2>Enter a legacy licence</h2>
-          <form onSubmit={(e) => { const f = formData(e); const form = e.currentTarget; void post('/legacy-licences', { ...f, isProfessional: f.isProfessional === 'on', isTanker: f.isTanker === 'on' }, 'Legacy licence entered', () => form.reset()); }}>
-            <div className="row">
-              <Field label="Legacy licence number"><input name="legacyNumber" required /></Field>
-              <Field label="Legal basis"><select name="legalBasis">{BASES.map((b) => <option key={b.v} value={b.v}>{b.l}</option>)}</select></Field>
-              <Field label="Legacy category / grade"><input name="legacyCategory" required /></Field>
-            </div>
-            <div className="row">
-              <Field label="Holder name"><input name="holderName" required /></Field>
-              <Field label="Issued"><input name="issuedAt" type="date" /></Field>
-              <Field label="Expires"><input name="expiresAt" type="date" /></Field>
-              <Field label="Restrictions"><input name="restrictions" /></Field>
-            </div>
-            <div className="row" style={{ marginBottom: 12 }}>
-              <label style={{ display: 'flex', gap: 6, fontWeight: 400 }}><input type="checkbox" name="isProfessional" style={{ width: 'auto' }} /> Professional licence (→ code 95)</label>
-              <label style={{ display: 'flex', gap: 6, fontWeight: 400 }}><input type="checkbox" name="isTanker" style={{ width: 'auto' }} /> Tanker (→ code T)</label>
-            </div>
-            <button disabled={act.busy}>{t('save')}</button>
-          </form>
-        </div>
-      )}
+      <div className="grid cols-2" style={{ alignItems: 'start' }}>
+        {entry && (
+          <div className="card">
+            <h2>Enter a legacy licence</h2>
+            <form onSubmit={(e) => { const f = formData(e); const form = e.currentTarget; void post('/legacy-licences', { ...f, isProfessional: f.isProfessional === 'on', isTanker: f.isTanker === 'on' }, 'Legacy licence entered', () => form.reset()); }}>
+              <div className="row">
+                <Field label="Legacy licence number"><input name="legacyNumber" required /></Field>
+                <Field label="Legal basis"><select name="legalBasis">{BASES.map((b) => <option key={b.v} value={b.v}>{b.l}</option>)}</select></Field>
+              </div>
+              <div className="row">
+                <Field label="Legacy category / grade"><input name="legacyCategory" required /></Field>
+                <Field label="Holder name"><input name="holderName" required /></Field>
+              </div>
+              <div className="row">
+                <Field label="Issued"><input name="issuedAt" type="date" /></Field>
+                <Field label="Expires"><input name="expiresAt" type="date" /></Field>
+                <Field label="Restrictions"><input name="restrictions" /></Field>
+              </div>
+              <div className="row" style={{ marginBottom: 12 }}>
+                <label style={{ display: 'flex', gap: 6, fontWeight: 400 }}><input type="checkbox" name="isProfessional" style={{ width: 'auto' }} /> Professional licence (→ code 95)</label>
+                <label style={{ display: 'flex', gap: 6, fontWeight: 400 }}><input type="checkbox" name="isTanker" style={{ width: 'auto' }} /> Tanker (→ code T)</label>
+              </div>
+              <button disabled={act.busy}>{t('save')}</button>
+            </form>
+          </div>
+        )}
+
+        {(slotAdmin || canBook) && (
+          <div className="card">
+            <h2>Conversion appointments</h2>
+            {slotAdmin && (
+              <form onSubmit={(e) => { const f = formData(e); const form = e.currentTarget; void post('/legacy-licences/slots', { organizationId: f.organizationId, startsAt: new Date(f.startsAt).toISOString(), capacity: Number(f.capacity), scheduleYear: f.scheduleYear ? Number(f.scheduleYear) : undefined }, 'Slot opened', () => form.reset()); }}>
+                <div className="row">
+                  <Field label="Starts"><input type="datetime-local" name="startsAt" required /></Field>
+                  <Field label="Places"><input type="number" name="capacity" min={1} max={500} defaultValue={10} required /></Field>
+                  <Field label="Schedule year"><select name="scheduleYear"><option value="">Any</option>{[1, 2, 3].map((y) => <option key={y} value={y}>{y}</option>)}</select></Field>
+                </div>
+                <Field label="Licensing office (organization id)"><input name="organizationId" defaultValue={me?.organization?.id ?? ''} key={me?.organization?.id ?? 'none'} required /></Field>
+                <button className="secondary" disabled={act.busy}>Open slot</button>
+              </form>
+            )}
+            {booking && (
+              <div className="alert ok" style={{ alignItems: 'center', justifyContent: 'space-between' }}>
+                <span>Booking for <strong>{booking.legacyNumber}</strong> ({booking.holderName}, year {booking.scheduleYear}) — pick a slot below.</span>
+                <button className="secondary" onClick={() => setBooking(null)}>Done</button>
+              </div>
+            )}
+            <ErrorBox error={slots.error} />
+            <table>
+              <thead><tr><th>Starts</th><th>Office</th><th>Year</th><th>Free</th><th /></tr></thead>
+              <tbody>
+                {slots.data?.length === 0 && <tr><td colSpan={5} className="muted">No free slots.</td></tr>}
+                {slots.data?.map((s) => (
+                  <tr key={s.id}>
+                    <td>{new Date(s.startsAt).toLocaleString()}</td>
+                    <td>{s.organization?.name ?? '—'}</td>
+                    <td>{s.scheduleYear ?? 'any'}</td>
+                    <td>{s.available}/{s.capacity}</td>
+                    <td>{booking && canBook && <button className="secondary" disabled={act.busy} onClick={() => void post(`/legacy-licences/${booking.id}/appointment`, { slotId: s.id }, 'Appointment booked', () => setBooking(null))}>Book</button>}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
 
       <div className="card">
         <div className="row">
@@ -112,9 +171,9 @@ export default function LegacyPage() {
                 <td className="mono">{r.legacyNumber}</td>
                 <td>{r.legalBasis}</td>
                 <td>{r.legacyCategory}{r.isProfessional && ' · prof.'}{r.isTanker && ' · tanker'}</td>
-                <td>{r.holderName}</td>
+                <td>{r.driver ? <Link href={`/drivers/${r.driver.id}`}>{r.holderName}</Link> : r.holderName}</td>
                 <td>
-                  {reviewer ? (
+                  {scheduler ? (
                     <select value={r.scheduleYear} style={{ width: 70 }} onChange={(e) => void post(`/legacy-licences/${r.id}/schedule`, { scheduleYear: Number(e.target.value) }, 'Schedule updated')}>
                       {[1, 2, 3].map((y) => <option key={y} value={y}>{y}</option>)}
                     </select>
@@ -129,24 +188,29 @@ export default function LegacyPage() {
                   {r.graceUntil && <div className="muted" title={r.graceReason}>grace until {fmtDate(r.graceUntil)}</div>}
                 </td>
                 <td>
-                  {officer && ['PENDING', 'VERIFIED', 'SUSPICIOUS'].includes(r.status) && (
-                    <div className="row" style={{ marginBottom: 6 }}>
-                      <input type="datetime-local" aria-label="Appointment" style={{ width: 190 }} onChange={(e) => e.target.value && void post(`/legacy-licences/${r.id}/appointment`, { appointmentAt: new Date(e.target.value).toISOString() }, 'Appointment booked')} />
-                      {!r.graceUntil && (
-                        <button className="secondary" onClick={() => { const reason = prompt('Valid reason for the one-year grace period'); if (reason) void post(`/legacy-licences/${r.id}/grace`, { reason }, 'Grace period granted'); }}>Grace</button>
-                      )}
-                    </div>
-                  )}
-                  {officer && (r.status === 'PENDING' || r.status === 'SUSPICIOUS') && (
-                    <div className="row">
-                      <button className="secondary" onClick={() => void post(`/legacy-licences/${r.id}/verify`, { status: 'VERIFIED' }, 'Verified')}>Verified</button>
-                      {r.status === 'PENDING' && <button className="secondary" onClick={() => void post(`/legacy-licences/${r.id}/verify`, { status: 'SUSPICIOUS' }, 'Flagged for investigation (15 working days)')}>Suspicious</button>}
+                  <div className="row" style={{ gap: 6 }}>
+                    {canBook && ['PENDING', 'VERIFIED', 'SUSPICIOUS'].includes(r.status) && (
+                      <button className="secondary" onClick={() => setBooking(r)}>Appointment</button>
+                    )}
+                    {approver && ['PENDING', 'VERIFIED', 'SUSPICIOUS'].includes(r.status) && !r.graceUntil && (
+                      <button className="secondary" onClick={() => { const reason = prompt('Valid reason for the one-year grace period'); if (reason) void post(`/legacy-licences/${r.id}/grace`, { reason }, 'Grace period granted'); }}>Grace</button>
+                    )}
+                    {entry && r.status === 'PENDING' && (
+                      <>
+                        <button className="secondary" onClick={() => void post(`/legacy-licences/${r.id}/verify`, { status: 'VERIFIED' }, 'Verified')}>Verified</button>
+                        <button className="secondary" onClick={() => { const note = prompt('What looks suspicious?') ?? undefined; void post(`/legacy-licences/${r.id}/verify`, { status: 'SUSPICIOUS', note }, 'Flagged for investigation (15 working days)'); }}>Suspicious</button>
+                      </>
+                    )}
+                    {approver && r.status === 'SUSPICIOUS' && (
+                      <button className="secondary" onClick={() => { const note = prompt('Investigation finding') ?? undefined; void post(`/legacy-licences/${r.id}/verify`, { status: 'VERIFIED', note }, 'Investigation closed: verified'); }}>Close: genuine</button>
+                    )}
+                    {approver && ['PENDING', 'SUSPICIOUS'].includes(r.status) && (
                       <button className="danger" onClick={() => { if (confirm('Mark as forged? The licence is seized and the regional bureau and Ministry are notified.')) void post(`/legacy-licences/${r.id}/verify`, { status: 'FORGED' }, 'Marked forged; the regional bureau and the Ministry were notified'); }}>Forged</button>
-                    </div>
-                  )}
-                  {officer && r.status === 'VERIFIED' && (
-                    <button className="secondary" onClick={() => void act.run(async () => setProposal({ id: r.id, data: await api(`/legacy-licences/${r.id}/proposal`) }))}>Propose conversion</button>
-                  )}
+                    )}
+                    {r.status === 'VERIFIED' && hasRole(user, 'LICENSING_OFFICER', 'LICENSING_APPROVER', 'LEGACY_OFFICER') && (
+                      <button className="secondary" onClick={() => void act.run(async () => { setConvDriver(r.driver ?? null); setProposal({ rec: r, data: await api(`/legacy-licences/${r.id}/proposal`) }); })}>Conversion proposal</button>
+                    )}
+                  </div>
                 </td>
               </tr>
             ))}
@@ -156,30 +220,39 @@ export default function LegacyPage() {
 
       {proposal && (
         <div className="card">
-          <h2>Conversion proposal — {proposal.data.table}</h2>
+          <div className="card-head">
+            <h2>Conversion proposal — {proposal.data.table}</h2>
+            <button className="secondary" onClick={() => setProposal(null)}>Close</button>
+          </div>
+          <p className="muted">Legacy licence <span className="mono">{proposal.rec.legacyNumber}</span> · {proposal.rec.holderName}</p>
           {proposal.data.warnings.map((w: string) => <div key={w} className="alert bad">{w}</div>)}
           <ul>{proposal.data.categories.map((c: any) => <li key={c.category}><strong>{c.category}</strong> {c.codes.length > 0 && `codes ${c.codes.join(', ')}`}</li>)}</ul>
-          {proposal.data.categories.length > 0 && (
-            <form onSubmit={(e) => { const f = formData(e); void post(`/legacy-licences/${proposal.id}/convert`, { driverId: f.driverId }, 'Converted to the new categories', () => setProposal(null)); }} className="row">
-              <Field label="Driver record id (Fayda-verified)"><input name="driverId" required /></Field>
-              <div className="field" style={{ flex: 0 }}><button disabled={act.busy}>Convert</button></div>
-            </form>
+          {proposal.data.categories.length > 0 && l1 && (
+            <>
+              <DriverPicker value={convDriver} onChange={setConvDriver} label="Holder's driver record (Fayda-verified)" />
+              <button
+                disabled={act.busy || !convDriver}
+                onClick={() =>
+                  void act.run(async () => {
+                    const app = await api<any>('/applications', { body: { driverId: convDriver!.id, type: 'LEGACY_CONVERSION', legacyLicenceId: proposal.rec.id } });
+                    router.push(`/applications/${app.id}`);
+                    return app;
+                  }, 'Conversion application opened')
+                }
+              >
+                Open conversion application
+              </button>
+              <p className="muted" style={{ fontSize: 13 }}>A licensing approver (L2) approves the conversion; the card is then printed and handed over (L3).</p>
+            </>
           )}
         </div>
       )}
 
       <div className="card">
         <h2>Annex 3 conversion tables (master data)</h2>
-        <p className="muted">Entered by MoL administrators from the directive. Conversion is blocked until a rule exists for the legacy category.</p>
-        {hasRole(user) && (
-          <form onSubmit={(e) => { const f = formData(e); void post('/legacy-licences/conversion-rules', f, 'Rule added'); }} className="row">
-            <Field label="Legal basis"><select name="legalBasis">{BASES.map((b) => <option key={b.v} value={b.v}>{b.l}</option>)}</select></Field>
-            <Field label="Legacy category"><input name="legacyCategory" required /></Field>
-            <Field label="New category"><select name="newCategory">{LICENCE_CATEGORIES.map((c) => <option key={c}>{c}</option>)}</select></Field>
-            <Field label="Code 79 restriction"><input name="restrictionCode" placeholder="79(…)" /></Field>
-            <div className="field" style={{ flex: 0 }}><button disabled={act.busy}>Add</button></div>
-          </form>
-        )}
+        <p className="muted">
+          Entered from the directive. Rows change only through <Link href="/master-data">master-data change control</Link> (proposal and second approver). Conversion is blocked until a rule exists for the legacy category.
+        </p>
         <table>
           <thead><tr><th>Basis</th><th>Legacy</th><th>New</th><th>Restriction</th></tr></thead>
           <tbody>

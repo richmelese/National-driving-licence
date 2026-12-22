@@ -4,7 +4,8 @@ import { LicenceStatus, Role } from '@prisma/client';
 import { LicenceCategory } from '@dms/shared';
 import { MasterDataService } from '../master-data/master-data.module';
 import { AuthUser, CurrentUser, Public, Roles } from '../common/auth';
-import { IssueLicenceDto, LearnerPermitDto, RecordMedicalDto, RecordTestDto, RecordTrainingDto, RenewDto, ReplaceDto, StatusChangeDto } from './licences.dto';
+import { assertRegion, LICENCE_READERS, scopedRegion } from './licence-access';
+import { LearnerPermitDto, RecordMedicalDto, RecordTestDto, RecordTrainingDto, StatusChangeDto } from './licences.dto';
 import { LicencesService } from './licences.service';
 
 @ApiTags('licences')
@@ -60,57 +61,57 @@ export class LicencesController {
     return this.licences.recordMedical(dto, u);
   }
 
-  @Roles(Role.LICENSING_OFFICER)
-  @Post('issue')
-  issue(@Body() dto: IssueLicenceDto, @CurrentUser() u: AuthUser) {
-    return this.licences.issue(dto, u);
-  }
+  /*
+   * Issuance, renewal and replacement are no longer direct actions: they go through a licence
+   * application (L1 opens → eligibility → payment → L2 approves → L3 prints and hands over) so the
+   * two-person control cannot be bypassed. See ApplicationsController (/applications).
+   */
 
-  @Roles(Role.LICENSING_OFFICER, Role.MOL_REVIEWER, Role.TRAFFIC_POLICE)
+  @Roles(...LICENCE_READERS, Role.TRAFFIC_POLICE)
   @Get()
   list(@CurrentUser() u: AuthUser, @Query('status') status?: LicenceStatus, @Query('region') region?: string, @Query('skip') skip?: string, @Query('take') take?: string) {
-    // Federated model (§1): licensing authorities manage their own region; national roles see all.
-    const scoped = u.role === Role.LICENSING_OFFICER ? u.region ?? region : region;
-    return this.licences.list({ status, region: scoped, skip: Number(skip) || 0, take: Number(take) || 50 });
+    // Federated model (§1): regional staff see their own region; national roles see all.
+    return this.licences.list({ status, region: scopedRegion(u, region), skip: Number(skip) || 0, take: Number(take) || 50 });
   }
 
-  @Roles(Role.LICENSING_OFFICER, Role.MOL_REVIEWER)
+  @Roles(...LICENCE_READERS)
   @Get(':id')
-  get(@Param('id') id: string) {
-    return this.licences.get(id);
+  async get(@Param('id') id: string, @CurrentUser() u: AuthUser) {
+    const l = await this.licences.get(id);
+    assertRegion(u, l.region, 'licence');
+    return l;
   }
 
-  @Roles(Role.LICENSING_OFFICER)
+  @Roles(Role.LICENSING_OFFICER, Role.LICENSING_APPROVER, Role.CARD_PRINTER)
   @Get(':id/card')
-  card(@Param('id') id: string) {
+  async card(@Param('id') id: string, @CurrentUser() u: AuthUser) {
+    assertRegion(u, (await this.licences.get(id)).region, 'licence');
     return this.licences.card(id);
   }
 
-  @Roles(Role.LICENSING_OFFICER)
-  @Post(':id/renew')
-  renew(@Param('id') id: string, @Body() dto: RenewDto, @CurrentUser() u: AuthUser) {
-    return this.licences.renew(id, dto.categories, u);
-  }
-
-  @Roles(Role.LICENSING_OFFICER)
-  @Post(':id/replace')
-  replace(@Param('id') id: string, @Body() dto: ReplaceDto, @CurrentUser() u: AuthUser) {
-    return this.licences.replace(id, dto, u);
-  }
-
-  @Roles(Role.LICENSING_OFFICER)
+  /** Suspension, reinstatement and revocation are decisions of the licensing approver (L2, W6.8). */
+  @Roles(Role.LICENSING_APPROVER)
   @Post(':id/suspend')
-  suspend(@Param('id') id: string, @Body() dto: StatusChangeDto, @CurrentUser() u: AuthUser) {
+  async suspend(@Param('id') id: string, @Body() dto: StatusChangeDto, @CurrentUser() u: AuthUser) {
+    assertRegion(u, (await this.licences.get(id)).region, 'licence');
     return this.licences.changeStatus(id, LicenceStatus.SUSPENDED, dto, u);
   }
 
-  @Roles(Role.LICENSING_OFFICER)
+  @Roles(Role.LICENSING_APPROVER)
   @Post(':id/reinstate')
-  reinstate(@Param('id') id: string, @Body() dto: StatusChangeDto, @CurrentUser() u: AuthUser) {
+  async reinstate(@Param('id') id: string, @Body() dto: StatusChangeDto, @CurrentUser() u: AuthUser) {
+    assertRegion(u, (await this.licences.get(id)).region, 'licence');
     return this.licences.changeStatus(id, LicenceStatus.ACTIVE, dto, u);
   }
 
-  @Roles(Role.LICENSING_OFFICER)
+  @Roles(Role.LICENSING_APPROVER)
+  @Post(':id/revoke')
+  async revoke(@Param('id') id: string, @Body() dto: StatusChangeDto, @CurrentUser() u: AuthUser) {
+    assertRegion(u, (await this.licences.get(id)).region, 'licence');
+    return this.licences.changeStatus(id, LicenceStatus.REVOKED, dto, u);
+  }
+
+  @Roles(Role.LICENSING_OFFICER, Role.LICENSING_APPROVER)
   @Post(':id/clear-retest')
   clearRetest(@Param('id') id: string, @CurrentUser() u: AuthUser) {
     return this.licences.clearRetest(id, u);
@@ -121,12 +122,6 @@ export class LicencesController {
   @Post('jobs/validity')
   validityJob() {
     return this.licences.dailyValidity();
-  }
-
-  @Roles(Role.LICENSING_OFFICER)
-  @Post(':id/revoke')
-  revoke(@Param('id') id: string, @Body() dto: StatusChangeDto, @CurrentUser() u: AuthUser) {
-    return this.licences.changeStatus(id, LicenceStatus.REVOKED, dto, u);
   }
 }
 

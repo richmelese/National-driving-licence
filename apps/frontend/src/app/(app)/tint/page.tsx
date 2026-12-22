@@ -7,6 +7,8 @@ import { Badge, ErrorBox, useApi } from '@/components/ui';
 import { fmtDate } from '@/lib/api';
 import { hasRole, useAuth } from '@/lib/auth';
 import { useI18n } from '@/lib/i18n';
+import { BoardsCard } from './boards-card';
+import { MetersCard } from './meters-card';
 
 export default function TintListPage() {
   const { t } = useI18n();
@@ -69,6 +71,10 @@ export default function TintListPage() {
           </tbody>
         </table>
       </div>
+
+      {hasRole(user, 'TINT_INSTALLER', 'INSPECTION_STATION') && !hasRole(user, 'MOL_REVIEWER') && <MetersCard title="Your VLT meters" />}
+      {hasRole(user, 'MOL_REVIEWER') && <MetersCard ministry title="National VLT meter register" />}
+      {hasRole(user, 'MOL_REVIEWER') && <BoardsCard />}
 
       {rules && (
         <div className="card">

@@ -1,19 +1,25 @@
-import { Body, Controller, Get, Module, Param, Post, Query } from '@nestjs/common';
+import { Body, Controller, Get, Module, Param, Post, Query, Req } from '@nestjs/common';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { Role, TintPermitType, TintStatus } from '@prisma/client';
 import { TINT_PERMIT_TYPE_INFO, TINT_SLA, VLT_LIMITS, VLT_TOLERANCE_POINTS, WINDSCREEN_TOP_STRIP_CM } from '@dms/shared';
 import { AuthUser, CurrentUser, Public, Roles } from '../common/auth';
+import { MetersModule } from '../meters/meters.module';
 import { PenaltiesModule } from '../penalties/penalties.module';
 import { VehiclesModule } from '../vehicles/vehicles.module';
 import {
   ApplyTintDto,
+  BoardMemberDto,
+  BoardMemberStatusDto,
   DecisionDto,
   MeasurementDto,
   MedicalConfirmationDto,
   MigratePaperPermitDto,
   PaymentConfirmDto,
   RecommendationDto,
+  ResubmitDto,
+  ReturnForCorrectionDto,
   ScreeningDto,
+  SensitiveViewDto,
   TerminateDto,
   UploadDocumentDto,
   ViolationDto,
@@ -66,6 +72,32 @@ export class TintController {
     return this.tint.dailyMaintenance();
   }
 
+  /** Runs the overdue-step alerts on demand (also hourly and in the daily job). */
+  @Roles(Role.MOL_ADMIN)
+  @Post('jobs/overdue-alerts')
+  overdue() {
+    return this.tint.overdueAlerts();
+  }
+
+  /** Designated hospital medical boards and their members (W10.2). */
+  @Roles(Role.MOL_REVIEWER)
+  @Get('medical-boards')
+  boards() {
+    return this.tint.boards();
+  }
+
+  @Roles(Role.MOL_REVIEWER)
+  @Post('medical-boards/members')
+  addBoardMember(@Body() dto: BoardMemberDto, @CurrentUser() u: AuthUser) {
+    return this.tint.addBoardMember(dto, u);
+  }
+
+  @Roles(Role.MOL_REVIEWER)
+  @Post('medical-boards/members/:userId/status')
+  boardMemberStatus(@Param('userId') userId: string, @Body() dto: BoardMemberStatusDto, @CurrentUser() u: AuthUser) {
+    return this.tint.setBoardMemberActive(userId, dto.active, u);
+  }
+
   @Roles(Role.REGIONAL_SCREENER, Role.MEDICAL_BOARD, ...MOL_ROLES, ...APPLICANT_ROLES, Role.TINT_INSTALLER, Role.INSPECTION_STATION)
   @Get('permits/:id')
   get(@Param('id') id: string) {
@@ -88,6 +120,27 @@ export class TintController {
   @Post('permits/:id/screening')
   screen(@Param('id') id: string, @Body() dto: ScreeningDto, @CurrentUser() u: AuthUser) {
     return this.tint.screen(id, dto, u);
+  }
+
+  /** Screener returns the application to the submitter for correction (§11). */
+  @Roles(Role.REGIONAL_SCREENER)
+  @Post('permits/:id/return')
+  returnForCorrection(@Param('id') id: string, @Body() dto: ReturnForCorrectionDto, @CurrentUser() u: AuthUser) {
+    return this.tint.returnForCorrection(id, dto, u);
+  }
+
+  /** Submitter corrects and resubmits; screening starts again with a new due date. */
+  @Roles(...APPLICANT_ROLES)
+  @Post('permits/:id/resubmit')
+  resubmit(@Param('id') id: string, @Body() dto: ResubmitDto, @CurrentUser() u: AuthUser) {
+    return this.tint.resubmit(id, dto, u);
+  }
+
+  /** Medical findings / security assessment: stated reason required, every view logged (§12). */
+  @Roles(Role.MEDICAL_BOARD, Role.POLICE_COMMISSION, ...MOL_ROLES)
+  @Post('permits/:id/sensitive')
+  sensitive(@Param('id') id: string, @Body() dto: SensitiveViewDto, @CurrentUser() u: AuthUser, @Req() req: { ip?: string }) {
+    return this.tint.viewSensitive(id, dto, u, req.ip);
   }
 
   @Roles(Role.MOL_REVIEWER)
@@ -153,5 +206,5 @@ export class TintController {
   }
 }
 
-@Module({ imports: [VehiclesModule, PenaltiesModule], controllers: [TintController], providers: [TintService] })
+@Module({ imports: [VehiclesModule, PenaltiesModule, MetersModule], controllers: [TintController], providers: [TintService] })
 export class TintModule {}

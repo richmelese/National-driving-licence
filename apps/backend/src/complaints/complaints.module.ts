@@ -1,9 +1,9 @@
 import { BadRequestException, Body, Controller, ForbiddenException, Get, Injectable, Module, NotFoundException, Param, Post, Query } from '@nestjs/common';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { ComplaintLevel, ComplaintStatus, Prisma, Role } from '@prisma/client';
-import { addWorkingDays, COMPLAINT_LEVEL_ROLE, COMPLAINT_LEVELS, COMPLAINT_SLA_WORKING_DAYS } from '@dms/shared';
+import { addWorkingDays, COMPLAINT_LEVELS, COMPLAINT_SLA_WORKING_DAYS, complaintHandlerRoles } from '@dms/shared';
 import { IsBoolean, IsIn, IsOptional, IsString, MinLength } from 'class-validator';
-import { AuthUser, CurrentUser } from '../common/auth';
+import { AuthUser, CurrentUser, userHas } from '../common/auth';
 import { NotificationsService } from '../common/notifications.service';
 import { NumberingService } from '../common/numbering.service';
 import { PrismaService } from '../prisma/prisma.service';
@@ -27,7 +27,9 @@ class EscalateDto {
   @IsString() @MinLength(5) reason!: string;
 }
 
-const MINISTRY_ROLES: Role[] = [Role.MOL_ADMIN, Role.MOL_REVIEWER, Role.LEAD_EXECUTIVE, Role.MINISTER];
+/** Roles that see every complaint in their scope (officers), as opposed to complainants. */
+const REGIONAL_VIEWERS: Role[] = [Role.LICENSING_OFFICER, Role.LICENSING_APPROVER, Role.REGIONAL_SCREENER, Role.REGIONAL_SUPERVISOR];
+const COMPLAINANT_ROLES: Role[] = [Role.APPLICANT, Role.MOFA_PROTOCOL, Role.POLICE_COMMISSION, Role.APPOINTING_INSTITUTION];
 
 @Injectable()
 export class ComplaintsService {
@@ -39,7 +41,8 @@ export class ComplaintsService {
 
   /** Licence complaints start at the licensing authority; tint complaints at the regional bureau (the Ministry decides tint permits). */
   async file(dto: FileComplaintDto, actor: AuthUser) {
-    const level: ComplaintLevel = dto.module === 'TINT' ? ComplaintLevel.REGIONAL_BUREAU : ComplaintLevel.LICENSING_AUTHORITY;
+    // Every complaint starts at level 1; for tint that is the regional screener (W9.4).
+    const level: ComplaintLevel = ComplaintLevel.LICENSING_AUTHORITY;
     const region = dto.region ?? actor.region;
     if (!region) throw new BadRequestException('region is required');
     const c = await this.prisma.complaint.create({
@@ -68,14 +71,13 @@ export class ComplaintsService {
     return c;
   }
 
-  private assertHandler(c: { level: ComplaintLevel; region: string | null }, actor: AuthUser) {
+  private assertHandler(c: { level: ComplaintLevel; region: string | null; module: string }, actor: AuthUser) {
     if (actor.role === Role.MOL_ADMIN) return;
-    if (c.level === ComplaintLevel.MINISTRY) {
-      if (!MINISTRY_ROLES.includes(actor.role)) throw new ForbiddenException('Ministry-level complaints are decided by the Ministry');
-      return;
+    const allowed = complaintHandlerRoles(c.level, c.module) as Role[];
+    if (!userHas(actor, ...allowed)) {
+      throw new ForbiddenException(`At the ${c.level.replaceAll('_', ' ').toLowerCase()} level this complaint is decided by ${allowed.join(' or ')}`);
     }
-    if (actor.role !== COMPLAINT_LEVEL_ROLE[c.level]) throw new ForbiddenException(`This complaint is at the ${c.level.replaceAll('_', ' ').toLowerCase()} level`);
-    if (actor.region && c.region && actor.region !== c.region) throw new ForbiddenException('Complaint belongs to another region');
+    if (c.level !== ComplaintLevel.MINISTRY && actor.region && c.region && actor.region !== c.region) throw new ForbiddenException('Complaint belongs to another region');
   }
 
   async decide(id: string, dto: DecideComplaintDto, actor: AuthUser) {
@@ -116,7 +118,7 @@ export class ComplaintsService {
   list(actor: AuthUser, filter: { status?: ComplaintStatus; overdue?: boolean }) {
     const where: Prisma.ComplaintWhereInput = { status: filter.status };
     if (actor.role === Role.APPLICANT) where.createdById = actor.id;
-    else if (actor.role === Role.LICENSING_OFFICER || actor.role === Role.REGIONAL_SCREENER) where.region = actor.region ?? '__none__';
+    else if (REGIONAL_VIEWERS.includes(actor.role)) where.region = actor.region ?? '__none__';
     if (filter.overdue) Object.assign(where, { dueAt: { lt: new Date() }, status: ComplaintStatus.OPEN });
     return this.prisma.complaint.findMany({ where, orderBy: { createdAt: 'desc' }, take: 200 });
   }
@@ -124,7 +126,7 @@ export class ComplaintsService {
   async get(id: string, actor: AuthUser) {
     const c = await this.prisma.complaint.findFirst({ where: { OR: [{ id }, { number: id }] }, include: { events: { orderBy: { at: 'asc' } } } });
     if (!c) throw new NotFoundException('Complaint not found');
-    const officer = actor.role !== Role.APPLICANT && actor.role !== Role.MOFA_PROTOCOL && actor.role !== Role.POLICE_COMMISSION && actor.role !== Role.APPOINTING_INSTITUTION;
+    const officer = !COMPLAINANT_ROLES.includes(actor.role);
     if (!officer && c.createdById !== actor.id) throw new ForbiddenException('You can only see your own complaints');
     return c;
   }

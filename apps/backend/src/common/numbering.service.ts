@@ -56,6 +56,12 @@ export class NumberingService {
     return `TA-${y}-${String(await this.next(`tint-app-${y}`)).padStart(6, '0')}`;
   }
 
+  /** Licence application (issuance, renewal, replacement, conversion), e.g. APP-2019-000123. */
+  async applicationNumber(): Promise<string> {
+    const y = ethiopianYear();
+    return `APP-${y}-${String(await this.next(`application-${y}`)).padStart(6, '0')}`;
+  }
+
   async complaintNumber(): Promise<string> {
     const y = ethiopianYear();
     return `CMP-${y}-${String(await this.next(`complaint-${y}`)).padStart(6, '0')}`;

@@ -1,11 +1,13 @@
-import { BadRequestException, Body, Controller, Delete, Get, Injectable, Module, NotFoundException, Param, Post, Query } from '@nestjs/common';
+import { BadRequestException, Body, ConflictException, Controller, Delete, ForbiddenException, Get, GoneException, Injectable, Module, NotFoundException, Param, Post, Query } from '@nestjs/common';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { GrantStatus, LegacyLegalBasis, LegacyVerificationStatus, LicenceEventType, Role } from '@prisma/client';
 import { ConfigService } from '@nestjs/config';
-import { addWorkingDays, CATEGORY_DEFINITIONS, computeExpiry, LEGACY_CONVERSION_PERIOD_YEARS, LICENCE_CATEGORIES, LicenceCategory, NOVICE_PERIOD_YEARS } from '@dms/shared';
+import { addWorkingDays, computeExpiry, LEGACY_CONVERSION_PERIOD_YEARS, LICENCE_CATEGORIES, LicenceCategory, NOVICE_PERIOD_YEARS } from '@dms/shared';
 import { NotificationsService } from '../common/notifications.service';
+import { Type } from 'class-transformer';
 import { IsBoolean, IsDateString, IsEnum, IsIn, IsInt, IsOptional, IsString, Max, Min } from 'class-validator';
-import { AuthUser, CurrentUser, Roles } from '../common/auth';
+import { AuthUser, CurrentUser, Roles, userHas } from '../common/auth';
+import { assertRegion, LICENCE_READERS, scopedRegion } from '../licences/licence-access';
 import { NumberingService } from '../common/numbering.service';
 import { PrismaService } from '../prisma/prisma.service';
 
@@ -29,19 +31,24 @@ class VerifyLegacyDto {
 }
 
 class AppointmentDto {
-  @IsDateString() appointmentAt!: string;
+  /** Appointment slot at a licensing office (GET /legacy-licences/slots). */
+  @IsOptional() @IsString() slotId?: string;
+  /** Staff only, backward compatibility: a free date without a slot. */
+  @IsOptional() @IsDateString() appointmentAt?: string;
 }
 
-class ConvertDto {
-  @IsString() driverId!: string;
+class CreateSlotDto {
+  @IsString() organizationId!: string;
+  @IsDateString() startsAt!: string;
+  @Type(() => Number) @IsInt() @Min(1) @Max(500) capacity!: number;
+  @IsOptional() @Type(() => Number) @IsInt() @Min(1) @Max(3) scheduleYear?: number;
 }
 
-class ConversionRuleDto {
-  @IsEnum(LegacyLegalBasis) legalBasis!: LegacyLegalBasis;
-  @IsString() legacyCategory!: string;
-  @IsIn(LICENCE_CATEGORIES) newCategory!: LicenceCategory;
-  @IsOptional() @IsString() restrictionCode?: string;
-  @IsOptional() @IsString() note?: string;
+class SlotQueryDto {
+  @IsOptional() @IsString() organizationId?: string;
+  @IsOptional() @IsDateString() from?: string;
+  /** Limit to slots that serve this legacy record's schedule year. */
+  @IsOptional() @IsString() legacyId?: string;
 }
 
 class GraceDto {
@@ -94,9 +101,10 @@ export class LegacyService {
   }
 
   /** One-year grace period after the conversion period for drivers with valid reasons (§5.4.3). */
-  async grantGrace(id: string, dto: GraceDto) {
+  async grantGrace(id: string, dto: GraceDto, actor: AuthUser) {
     const rec = await this.prisma.legacyLicence.findUnique({ where: { id } });
     if (!rec) throw new NotFoundException();
+    assertRegion(actor, rec.region, 'legacy licence');
     if (rec.status === LegacyVerificationStatus.CONVERTED || rec.status === LegacyVerificationStatus.FORGED) throw new BadRequestException(`Not possible for a ${rec.status} licence`);
     return this.prisma.legacyLicence.update({ where: { id }, data: { graceUntil: this.deadlines().graceEnds, graceReason: dto.reason } });
   }
@@ -138,10 +146,25 @@ export class LegacyService {
     });
   }
 
-  async verify(id: string, dto: VerifyLegacyDto) {
+  /**
+   * Verification against the registers (W7): the legacy officer (L4) verifies a pending record or
+   * flags it as suspicious; closing an investigation (verified or forged) and declaring a licence
+   * forged are decisions of the licensing approver (L2).
+   */
+  async verify(id: string, dto: VerifyLegacyDto, actor: AuthUser) {
     const rec = await this.prisma.legacyLicence.findUnique({ where: { id } });
     if (!rec) throw new NotFoundException();
+    assertRegion(actor, rec.region, 'legacy licence');
     if (rec.status === LegacyVerificationStatus.CONVERTED) throw new BadRequestException('Already converted');
+    if (rec.status === LegacyVerificationStatus.FORGED) throw new BadRequestException('A forged licence record is closed');
+    const approver = userHas(actor, Role.LICENSING_APPROVER);
+    if (rec.status === LegacyVerificationStatus.SUSPICIOUS && !approver) {
+      throw new ForbiddenException('Only the licensing approver (L2) closes an investigation of a suspicious legacy licence');
+    }
+    if (dto.status === LegacyVerificationStatus.FORGED && !approver) {
+      throw new ForbiddenException('Only the licensing approver (L2) declares a legacy licence forged; flag it as suspicious first');
+    }
+    if (rec.status === dto.status) throw new BadRequestException(`Already ${rec.status}`);
     const flagged = dto.status !== LegacyVerificationStatus.VERIFIED;
     if (dto.status === LegacyVerificationStatus.FORGED) {
       // Forged licences are seized and reported to the regional bureau and the Ministry (§5.4.3).
@@ -167,8 +190,73 @@ export class LegacyService {
     return this.prisma.legacyLicence.update({ where: { id }, data: { scheduleYear: dto.scheduleYear } });
   }
 
-  book(id: string, dto: AppointmentDto) {
-    return this.prisma.legacyLicence.update({ where: { id }, data: { appointmentAt: new Date(dto.appointmentAt) } });
+  // ─────────── Conversion appointments (W7) ───────────
+
+  /** Future slots with free places; for a given legacy record only slots serving its schedule year. */
+  async slots(q: SlotQueryDto, actor: AuthUser) {
+    let year: number | undefined;
+    if (q.legacyId) {
+      const rec = await this.ownRecord(q.legacyId, actor);
+      year = rec.scheduleYear;
+    }
+    const from = q.from ? new Date(q.from) : new Date();
+    const now = new Date();
+    const rows = await this.prisma.appointmentSlot.findMany({
+      where: {
+        purpose: 'LEGACY_CONVERSION',
+        organizationId: q.organizationId || undefined,
+        startsAt: { gte: from > now ? from : now },
+        ...(year !== undefined ? { OR: [{ scheduleYear: null }, { scheduleYear: { lte: year } }] } : {}),
+      },
+      orderBy: { startsAt: 'asc' },
+      take: 200,
+    });
+    const free = rows.filter((r) => r.booked < r.capacity);
+    const orgs = await this.prisma.organization.findMany({ where: { id: { in: [...new Set(free.map((r) => r.organizationId))] } }, select: { id: true, name: true, region: true } });
+    return free.map((r) => ({ ...r, available: r.capacity - r.booked, organization: orgs.find((o) => o.id === r.organizationId) ?? null }));
+  }
+
+  async createSlot(dto: CreateSlotDto) {
+    const org = await this.prisma.organization.findUnique({ where: { id: dto.organizationId } });
+    if (!org) throw new NotFoundException('Organization not found');
+    const startsAt = new Date(dto.startsAt);
+    if (startsAt <= new Date()) throw new BadRequestException('A slot must start in the future');
+    return this.prisma.appointmentSlot.create({ data: { organizationId: org.id, startsAt, capacity: dto.capacity, scheduleYear: dto.scheduleYear } });
+  }
+
+  /** The legacy record; applicants may only reach their own. */
+  private async ownRecord(id: string, actor: AuthUser) {
+    const rec = await this.prisma.legacyLicence.findUnique({ where: { id } });
+    if (!rec) throw new NotFoundException('Legacy licence not found');
+    if (actor.role === Role.APPLICANT) {
+      const me = await this.prisma.user.findUnique({ where: { id: actor.id }, select: { driverId: true } });
+      if (!me?.driverId || rec.driverId !== me.driverId) throw new ForbiddenException('You can only book your own conversion');
+    } else {
+      assertRegion(actor, rec.region, 'legacy licence');
+    }
+    return rec;
+  }
+
+  async book(id: string, dto: AppointmentDto, actor: AuthUser) {
+    const rec = await this.ownRecord(id, actor);
+    if (rec.status === LegacyVerificationStatus.CONVERTED || rec.status === LegacyVerificationStatus.FORGED) throw new BadRequestException(`No appointment for a ${rec.status} licence`);
+    if (!dto.slotId) {
+      if (!dto.appointmentAt || actor.role === Role.APPLICANT) throw new BadRequestException('Choose an appointment slot (slotId)');
+      return this.prisma.legacyLicence.update({ where: { id }, data: { appointmentAt: new Date(dto.appointmentAt), appointmentSlotId: null } });
+    }
+    if (dto.slotId === rec.appointmentSlotId) return rec;
+    return this.prisma.$transaction(async (tx) => {
+      const slot = await tx.appointmentSlot.findUnique({ where: { id: dto.slotId } });
+      if (!slot || slot.purpose !== 'LEGACY_CONVERSION') throw new NotFoundException('Slot not found');
+      if (slot.startsAt <= new Date()) throw new BadRequestException('This slot has already started');
+      if (slot.scheduleYear && slot.scheduleYear > rec.scheduleYear) throw new BadRequestException(`This slot serves schedule year ${slot.scheduleYear}; this licence is in year ${rec.scheduleYear}`);
+      const taken = await tx.$executeRaw`UPDATE "AppointmentSlot" SET "booked" = "booked" + 1 WHERE "id" = ${slot.id} AND "booked" < "capacity"`;
+      if (!taken) throw new ConflictException('Slot is full');
+      if (rec.appointmentSlotId) {
+        await tx.appointmentSlot.updateMany({ where: { id: rec.appointmentSlotId, booked: { gt: 0 } }, data: { booked: { decrement: 1 } } });
+      }
+      return tx.legacyLicence.update({ where: { id }, data: { appointmentSlotId: slot.id, appointmentAt: slot.startsAt } });
+    });
   }
 
   /**
@@ -200,16 +288,28 @@ export class LegacyService {
     };
   }
 
-  async convert(id: string, dto: ConvertDto, actor: AuthUser) {
+  /** Conversion eligibility without side effects: verified record, identified driver, an Annex 3 rule, and a usable licence. */
+  async conversionEligibility(id: string, driverId: string) {
     const rec = await this.prisma.legacyLicence.findUnique({ where: { id } });
-    if (!rec) throw new NotFoundException();
-    if (rec.status !== LegacyVerificationStatus.VERIFIED) throw new BadRequestException(`Only verified legacy licences can be converted (status: ${rec.status})`);
-    const driver = await this.prisma.driver.findUnique({ where: { id: dto.driverId }, include: { licence: { include: { categories: true } } } });
+    if (!rec) throw new NotFoundException('Legacy licence not found');
+    const errors: string[] = [];
+    if (rec.status !== LegacyVerificationStatus.VERIFIED) errors.push(`Only verified legacy licences can be converted (status: ${rec.status})`);
+    if (rec.driverId && rec.driverId !== driverId) errors.push('This legacy licence is linked to a different driver record');
+    const driver = await this.prisma.driver.findUnique({ where: { id: driverId }, include: { licence: { include: { categories: true } } } });
     if (!driver) throw new NotFoundException('Driver not found');
-    if (driver.identityVerification === 'FAYDA' && !driver.faydaRefHash) throw new BadRequestException('Fayda re-verification required before conversion');
-
+    if (driver.identityVerification === 'FAYDA' && !driver.faydaRefHash) errors.push('Fayda re-verification required before conversion');
+    if (driver.licence && (driver.licence.status === 'REVOKED' || driver.licence.status === 'SUSPENDED')) errors.push(`The national licence is ${driver.licence.status}`);
+    const deadlines = this.deadlines();
+    if (new Date() > deadlines.conversionPeriodEnds && !(rec.graceUntil && rec.graceUntil > new Date())) errors.push('The conversion period has ended and no grace period was granted');
     const proposal = await this.propose(id);
-    if (!proposal.categories.length) throw new BadRequestException(proposal.warnings);
+    if (!proposal.categories.length) errors.push(...proposal.warnings);
+    return { errors, rec, driver, proposal };
+  }
+
+  /** Performs the conversion; called when the LEGACY_CONVERSION application is approved by L2. */
+  async convert(id: string, dto: { driverId: string }, actor: AuthUser) {
+    const { errors, rec, driver, proposal } = await this.conversionEligibility(id, dto.driverId);
+    if (errors.length) throw new BadRequestException(errors);
     const now = new Date();
 
     return this.prisma.$transaction(async (tx) => {
@@ -221,6 +321,8 @@ export class LegacyService {
           data: { licenceNumber: await this.numbering.licenceNumber(), driverId: driver.id, issuingAuthorityId: actor.organizationId, region: actor.region ?? driver.region, noviceUntil, firstIssuedAt: rec.issuedAt ?? now },
           include: { categories: true },
         });
+      } else {
+        await tx.licence.update({ where: { id: licence.id }, data: { cardVersion: { increment: 1 } } });
       }
       for (const p of proposal.categories) {
         const existing = licence.categories.find((c) => c.category === p.category);
@@ -240,21 +342,13 @@ export class LegacyService {
   }
 
   list(status?: LegacyVerificationStatus, region?: string) {
-    return this.prisma.legacyLicence.findMany({ where: { status, region }, orderBy: { createdAt: 'desc' }, take: 200 });
+    return this.prisma.legacyLicence.findMany({ where: { status, region }, include: { driver: { select: { id: true, ndin: true, fullName: true } } }, orderBy: { createdAt: 'desc' }, take: 200 });
   }
 
   rules() {
     return this.prisma.legacyConversionRule.findMany({ orderBy: [{ legalBasis: 'asc' }, { legacyCategory: 'asc' }] });
   }
 
-  addRule(dto: ConversionRuleDto) {
-    if (!CATEGORY_DEFINITIONS[dto.newCategory]) throw new BadRequestException('Unknown category');
-    return this.prisma.legacyConversionRule.create({ data: dto });
-  }
-
-  deleteRule(id: string) {
-    return this.prisma.legacyConversionRule.delete({ where: { id } });
-  }
 }
 
 @ApiTags('legacy-licences')
@@ -263,77 +357,91 @@ export class LegacyService {
 export class LegacyController {
   constructor(private readonly legacy: LegacyService) {}
 
-  @Roles(Role.MOL_REVIEWER, Role.LICENSING_OFFICER)
+  @Roles(...LICENCE_READERS)
   @Get('conversion-rules')
   rules() {
     return this.legacy.rules();
   }
 
+  /** Annex 3 rows change only through master-data change control (POST /master-data/changes, entity LEGACY_CONVERSION_RULE). */
   @Roles(Role.MOL_ADMIN)
   @Post('conversion-rules')
-  addRule(@Body() dto: ConversionRuleDto) {
-    return this.legacy.addRule(dto);
+  addRule() {
+    throw new GoneException('Use master-data change control');
   }
 
   @Roles(Role.MOL_ADMIN)
   @Delete('conversion-rules/:id')
-  deleteRule(@Param('id') id: string) {
-    return this.legacy.deleteRule(id);
+  deleteRule() {
+    throw new GoneException('Use master-data change control');
   }
 
-  @Roles(Role.LICENSING_OFFICER, Role.MOL_REVIEWER)
+  @Roles(...LICENCE_READERS)
   @Get('progress')
   progress(@CurrentUser() u: AuthUser) {
-    return this.legacy.progress(u.role === Role.LICENSING_OFFICER ? u.region ?? undefined : undefined);
+    return this.legacy.progress(scopedRegion(u));
   }
 
-  @Roles(Role.LICENSING_OFFICER, Role.MOL_REVIEWER)
+  /** One-year grace period: a decision of the licensing approver (L2) or the Ministry. */
+  @Roles(Role.LICENSING_APPROVER, Role.MOL_REVIEWER)
   @Post(':id/grace')
-  grace(@Param('id') id: string, @Body() dto: GraceDto) {
-    return this.legacy.grantGrace(id, dto);
+  grace(@Param('id') id: string, @Body() dto: GraceDto, @CurrentUser() u: AuthUser) {
+    return this.legacy.grantGrace(id, dto, u);
   }
 
-  @Roles(Role.LICENSING_OFFICER, Role.MOL_REVIEWER)
+  @Roles(...LICENCE_READERS)
   @Get()
   list(@CurrentUser() u: AuthUser, @Query('status') status?: LegacyVerificationStatus, @Query('region') region?: string) {
-    return this.legacy.list(status, u.role === Role.LICENSING_OFFICER ? u.region ?? region : region);
+    return this.legacy.list(status, scopedRegion(u, region));
   }
 
-  @Roles(Role.LICENSING_OFFICER)
+  /** Entry of legacy records: the legacy officer (L4); the registration officer keeps access for counters without L4 staff. */
+  @Roles(Role.LEGACY_OFFICER, Role.LICENSING_OFFICER)
   @Post()
   create(@Body() dto: CreateLegacyDto, @CurrentUser() u: AuthUser) {
     return this.legacy.create(dto, u);
   }
 
-  @Roles(Role.LICENSING_OFFICER)
+  @Roles(Role.LEGACY_OFFICER, Role.LICENSING_OFFICER, Role.LICENSING_APPROVER)
   @Post(':id/verify')
-  verify(@Param('id') id: string, @Body() dto: VerifyLegacyDto) {
-    return this.legacy.verify(id, dto);
+  verify(@Param('id') id: string, @Body() dto: VerifyLegacyDto, @CurrentUser() u: AuthUser) {
+    return this.legacy.verify(id, dto, u);
   }
 
-  @Roles(Role.MOL_REVIEWER)
+  @Roles(Role.MOL_REVIEWER, Role.LICENSING_SUPERVISOR)
   @Post(':id/schedule')
   schedule(@Param('id') id: string, @Body() dto: ScheduleDto) {
     return this.legacy.setSchedule(id, dto);
   }
 
-  @Roles(Role.LICENSING_OFFICER, Role.APPLICANT)
-  @Post(':id/appointment')
-  book(@Param('id') id: string, @Body() dto: AppointmentDto) {
-    return this.legacy.book(id, dto);
+  @Roles(Role.LICENSING_OFFICER, Role.LEGACY_OFFICER, Role.APPLICANT)
+  @Get('slots')
+  slots(@Query() q: SlotQueryDto, @CurrentUser() u: AuthUser) {
+    return this.legacy.slots(q, u);
   }
 
-  @Roles(Role.LICENSING_OFFICER)
+  @Roles(Role.LEGACY_OFFICER, Role.LICENSING_SUPERVISOR, Role.MOL_REVIEWER)
+  @Post('slots')
+  createSlot(@Body() dto: CreateSlotDto) {
+    return this.legacy.createSlot(dto);
+  }
+
+  @Roles(Role.LICENSING_OFFICER, Role.LEGACY_OFFICER, Role.APPLICANT)
+  @Post(':id/appointment')
+  book(@Param('id') id: string, @Body() dto: AppointmentDto, @CurrentUser() u: AuthUser) {
+    return this.legacy.book(id, dto, u);
+  }
+
+  @Roles(Role.LICENSING_OFFICER, Role.LICENSING_APPROVER, Role.LEGACY_OFFICER)
   @Get(':id/proposal')
   propose(@Param('id') id: string) {
     return this.legacy.propose(id);
   }
 
-  @Roles(Role.LICENSING_OFFICER)
-  @Post(':id/convert')
-  convert(@Param('id') id: string, @Body() dto: ConvertDto, @CurrentUser() u: AuthUser) {
-    return this.legacy.convert(id, dto, u);
-  }
+  /*
+   * Conversion itself is no longer a direct action: L1 opens a LEGACY_CONVERSION application
+   * (POST /applications), L2 approves it and L3 prints the new card.
+   */
 }
 
 @Module({ controllers: [LegacyController], providers: [LegacyService], exports: [LegacyService] })

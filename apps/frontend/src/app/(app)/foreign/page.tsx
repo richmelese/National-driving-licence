@@ -1,6 +1,7 @@
 'use client';
 
 import { DEFAULT_FOREIGN_CATEGORY_MAP, IDP_VALIDITY_MONTHS, VISITOR_VALIDITY_MONTHS } from '@dms/shared';
+import { useRouter } from 'next/navigation';
 import { useState } from 'react';
 import { DriverPicker, PickedDriver } from '@/components/DriverPicker';
 import { Icon } from '@/components/Icons';
@@ -12,8 +13,9 @@ const STATUSES = ['PENDING', 'VERIFIED', 'REJECTED', 'CONVERTED'] as const;
 
 export default function ForeignPage() {
   const { user } = useAuth();
+  const router = useRouter();
   const isOfficer = hasRole(user, 'LICENSING_OFFICER');
-  const canList = hasRole(user, 'LICENSING_OFFICER', 'MOL_REVIEWER');
+  const canList = hasRole(user, 'LICENSING_OFFICER', 'MOL_REVIEWER', 'LICENSING_APPROVER', 'CARD_PRINTER', 'LEGACY_OFFICER', 'REGIONAL_SUPERVISOR', 'LICENSING_SUPERVISOR');
   const canCheck = hasRole(user, 'TRAFFIC_POLICE', 'LICENSING_OFFICER');
   const canSeeIdp = hasRole(user, 'LICENSING_OFFICER', 'MOL_REVIEWER', 'TRAFFIC_POLICE');
 
@@ -53,13 +55,14 @@ export default function ForeignPage() {
     }, verified ? `${row.licenceNumber} verified` : `${row.licenceNumber} rejected`);
   };
 
+  /** Conversion goes through a FOREIGN_CONVERSION application: approved by L2, printed by L3 (W6.9). */
   const convert = (row: any) => {
-    if (!window.confirm(`Convert ${row.country} licence ${row.licenceNumber} into national categories ${(row.mappedCategories ?? []).join(', ')} for ${row.driver?.fullName}?`)) return;
+    if (!window.confirm(`Open a conversion application for ${row.country} licence ${row.licenceNumber} (national categories ${(row.mappedCategories ?? []).join(', ')}) for ${row.driver?.fullName}?`)) return;
     void rowAct.run(async () => {
-      const lic = await api<any>(`/foreign-licences/${row.id}/convert`, { method: 'POST' });
-      list.reload();
-      return lic;
-    }, `Converted — national licence updated`);
+      const app = await api<any>('/applications', { body: { driverId: row.driverId, type: 'FOREIGN_CONVERSION', foreignLicenceId: row.id } });
+      router.push(`/applications/${app.id}`);
+      return app;
+    }, `Conversion application opened`);
   };
 
   const mapEntries = Object.entries(DEFAULT_FOREIGN_CATEGORY_MAP);
@@ -262,8 +265,8 @@ export default function ForeignPage() {
                               </>
                             )}
                             {r.status === 'VERIFIED' && r.kind === 'CONVERSION' && (
-                              <button type="button" disabled={rowAct.busy || expired} onClick={() => convert(r)} title="Requires a valid medical result for the health group">
-                                Convert
+                              <button type="button" disabled={rowAct.busy || expired} onClick={() => convert(r)} title="Opens a conversion application; L2 approves after a valid medical result">
+                                Apply for conversion
                               </button>
                             )}
                           </td>

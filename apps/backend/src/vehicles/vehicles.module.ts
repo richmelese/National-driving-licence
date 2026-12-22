@@ -33,6 +33,7 @@ class PoliceExemptionDto {
 
 export const ACTIVE_TINT_STATUSES: TintStatus[] = [TintStatus.ACTIVE];
 export const OPEN_TINT_STATUSES: TintStatus[] = [
+  TintStatus.RETURNED_FOR_CORRECTION,
   TintStatus.AWAITING_MEDICAL_BOARD,
   TintStatus.PENDING_SCREENING,
   TintStatus.PENDING_REVIEW,

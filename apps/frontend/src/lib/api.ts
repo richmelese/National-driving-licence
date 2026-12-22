@@ -29,6 +29,12 @@ export async function api<T = any>(path: string, init: { method?: string; body?:
   const text = await res.text();
   const data = text ? JSON.parse(text) : null;
   if (!res.ok) {
+    // An expired, idle-timed-out or disabled session: clear it and return to sign-in.
+    if (res.status === 401 && token && !path.startsWith('/auth/') && typeof window !== 'undefined') {
+      setToken(null);
+      const reason = encodeURIComponent(String(data?.message ?? 'Session ended'));
+      if (!window.location.pathname.startsWith('/login')) window.location.href = `/login?expired=${reason}`;
+    }
     const msg = data?.message;
     throw new ApiError(res.status, Array.isArray(msg) ? msg : [msg ?? res.statusText]);
   }

@@ -5,6 +5,7 @@ import { Icon } from '@/components/Icons';
 import { Badge, ErrorBox, Feedback, Field, formData, useAction, useApi } from '@/components/ui';
 import { api, fmtDate } from '@/lib/api';
 import { hasRole, useAuth } from '@/lib/auth';
+import { enqueue, isNetworkError, loadQueue, stamp } from '@/lib/offline';
 
 interface Offence {
   description: string;
@@ -79,7 +80,7 @@ function SeriousMark({ serious }: { serious: boolean }) {
 export default function PenaltiesPage() {
   const { user } = useAuth();
   const canRecord = hasRole(user, 'TRAFFIC_POLICE');
-  const canView = hasRole(user, 'TRAFFIC_POLICE', 'LICENSING_OFFICER', 'MOL_REVIEWER');
+  const canView = hasRole(user, 'TRAFFIC_POLICE', 'POLICE_SUPERVISOR', 'LICENSING_OFFICER', 'MOL_REVIEWER');
 
   const { data: catalogue, error: catError } = useApi<OffenceCatalogue>('/penalties/offences');
   const recent = useApi<PenaltyRecord[]>(canView ? '/penalties' : null);
@@ -165,8 +166,19 @@ export default function PenaltiesPage() {
                 body.description = f.description;
                 if (f.points) body.points = Number(f.points);
               }
+              // Stamped with a device id and capture time: if the signal drops it is queued and synced later, once.
+              const stamped = stamp(body);
               void rec.run(async () => {
-                const r = await api<RecordResult>('/penalties', { body });
+                let r: RecordResult;
+                try {
+                  r = await api<RecordResult>('/penalties', { body: stamped });
+                } catch (err) {
+                  if (!isNetworkError(err)) throw err;
+                  enqueue('/penalties', stamped);
+                  form.reset();
+                  setOffenceCode('');
+                  throw new Error(`No connection — offence saved on this device (${loadQueue().length} waiting). It will be sent from the Police page when back online.`);
+                }
                 setResult(r);
                 form.reset();
                 setOffenceCode('');

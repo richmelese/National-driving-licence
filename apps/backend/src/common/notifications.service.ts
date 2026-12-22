@@ -21,6 +21,14 @@ export class NotificationsService {
     await this.deliver('EMAIL', address, message, ref);
   }
 
+  /** Sends a stored message again (e.g. after a gateway failure); the outbox keeps both entries. */
+  async resend(id: string) {
+    const n = await this.prisma.notification.findUnique({ where: { id } });
+    if (!n) return null;
+    await this.deliver(n.channel === 'SMS' ? 'SMS' : 'EMAIL', n.recipient, n.message, { entity: n.entity ?? undefined, entityId: n.entityId ?? undefined });
+    return { resent: true, channel: n.channel, recipient: n.recipient };
+  }
+
   private async deliver(channel: 'SMS' | 'EMAIL', recipient: string, message: string, ref?: { entity?: string; entityId?: string }) {
     this.logger.log(`${channel} → ${recipient}: ${message}`);
     await this.prisma.notification

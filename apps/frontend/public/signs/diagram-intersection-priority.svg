@@ -1,0 +1,104 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 450" width="100%" height="100%">
+  <defs>
+    <marker id="arrow-blue" viewBox="0 0 10 10" refX="5" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#2563eb" />
+    </marker>
+    <marker id="arrow-red" viewBox="0 0 10 10" refX="5" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#dc2626" />
+    </marker>
+    <marker id="arrow-green" viewBox="0 0 10 10" refX="5" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#16a34a" />
+    </marker>
+  </defs>
+
+  <!-- Grass Terrain Background -->
+  <rect width="600" height="450" fill="#3f624d" />
+
+  <!-- Road Cross Intersection Asphalt -->
+  <!-- Main Priority Road (North-South) -->
+  <rect x="220" y="0" width="160" height="450" fill="#2b2d42" />
+  <!-- Secondary Road (East-West) -->
+  <rect x="0" y="145" width="600" height="160" fill="#2b2d42" />
+
+  <!-- Road Curbs / Sidewalk Borders -->
+  <path d="M 0 145 L 220 145 L 220 0" fill="none" stroke="#8d99ae" stroke-width="4" />
+  <path d="M 380 0 L 380 145 L 600 145" fill="none" stroke="#8d99ae" stroke-width="4" />
+  <path d="M 0 305 L 220 305 L 220 450" fill="none" stroke="#8d99ae" stroke-width="4" />
+  <path d="M 380 450 L 380 305 L 600 305" fill="none" stroke="#8d99ae" stroke-width="4" />
+
+  <!-- Road Center Dashed Lines -->
+  <!-- N-S Dashed Yellow Lines -->
+  <line x1="300" y1="0" x2="300" y2="135" stroke="#fcd34d" stroke-width="4" stroke-dasharray="14,10" />
+  <line x1="300" y1="315" x2="300" y2="450" stroke="#fcd34d" stroke-width="4" stroke-dasharray="14,10" />
+  <!-- E-W Dashed White Lines -->
+  <line x1="0" y1="225" x2="210" y2="225" stroke="#ffffff" stroke-width="3" stroke-dasharray="12,10" opacity="0.8" />
+  <line x1="390" y1="225" x2="600" y2="225" stroke="#ffffff" stroke-width="3" stroke-dasharray="12,10" opacity="0.8" />
+
+  <!-- Stop / Yield Line on Secondary Road (East) -->
+  <line x1="380" y1="225" x2="380" y2="305" stroke="#ffffff" stroke-width="8" />
+
+  <!-- Priority Road Diamond Sign on North-South Road -->
+  <g transform="translate(185, 380)">
+    <polygon points="18,0 36,18 18,36 0,18" fill="#fcd34d" stroke="#ffffff" stroke-width="3" />
+    <polygon points="18,5 31,18 18,31 5,18" fill="#f59e0b" />
+    <text x="42" y="24" fill="#ffffff" font-family="sans-serif" font-size="12" font-weight="bold">Priority Road</text>
+  </g>
+
+  <!-- Yield Sign on Secondary Road -->
+  <g transform="translate(400, 320)">
+    <polygon points="0,0 24,0 12,24" fill="#ffffff" stroke="#dc2626" stroke-width="4" />
+    <text x="30" y="16" fill="#ffffff" font-family="sans-serif" font-size="11" font-weight="bold">Yield Line</text>
+  </g>
+
+  <!-- VEHICLE 1: Blue Vehicle on Priority Road (Heading North Straight) -->
+  <g transform="translate(245, 330)">
+    <rect width="40" height="65" rx="8" fill="#1d4ed8" stroke="#ffffff" stroke-width="2" />
+    <!-- Windshield -->
+    <rect x="5" y="14" width="30" height="12" rx="2" fill="#93c5fd" />
+    <!-- Rear glass -->
+    <rect x="6" y="46" width="28" height="8" rx="2" fill="#93c5fd" />
+    <!-- Vehicle Number Badge -->
+    <circle cx="20" cy="32" r="11" fill="#ffffff" />
+    <text x="20" y="37" text-anchor="middle" fill="#1d4ed8" font-family="sans-serif" font-size="14" font-weight="900">1</text>
+    <!-- Headlights -->
+    <circle cx="6" cy="4" r="3" fill="#fef08a" />
+    <circle cx="34" cy="4" r="3" fill="#fef08a" />
+  </g>
+  <!-- Vehicle 1 Trajectory Arrow -->
+  <path d="M 265 320 L 265 80" fill="none" stroke="#2563eb" stroke-width="4" marker-end="url(#arrow-blue)" />
+
+  <!-- VEHICLE 2: Red Vehicle (Southbound, Intending to Turn Left East) -->
+  <g transform="translate(315, 60)">
+    <rect width="40" height="65" rx="8" fill="#b91c1c" stroke="#ffffff" stroke-width="2" />
+    <rect x="5" y="38" width="30" height="12" rx="2" fill="#fca5a5" />
+    <rect x="6" y="10" width="28" height="8" rx="2" fill="#fca5a5" />
+    <circle cx="20" cy="28" r="11" fill="#ffffff" />
+    <text x="20" y="33" text-anchor="middle" fill="#b91c1c" font-family="sans-serif" font-size="14" font-weight="900">2</text>
+    <!-- Tail/Headlights -->
+    <circle cx="6" cy="60" r="3" fill="#fef08a" />
+    <circle cx="34" cy="60" r="3" fill="#fef08a" />
+  </g>
+  <!-- Vehicle 2 Turning Trajectory Arrow -->
+  <path d="M 335 135 L 335 210 Q 335 240 370 245 L 480 245" fill="none" stroke="#dc2626" stroke-width="4" stroke-dasharray="8,6" marker-end="url(#arrow-red)" />
+
+  <!-- VEHICLE 3: Green Vehicle on Secondary Road (Waiting at Yield line) -->
+  <g transform="translate(420, 240)">
+    <rect width="65" height="42" rx="8" fill="#15803d" stroke="#ffffff" stroke-width="2" />
+    <rect x="14" y="5" width="12" height="32" rx="2" fill="#86efac" />
+    <rect x="46" y="6" width="8" height="30" rx="2" fill="#86efac" />
+    <circle cx="32" cy="21" r="11" fill="#ffffff" />
+    <text x="32" y="26" text-anchor="middle" fill="#15803d" font-family="sans-serif" font-size="14" font-weight="900">3</text>
+    <circle cx="4" cy="10" r="3" fill="#fef08a" />
+    <circle cx="4" cy="32" r="3" fill="#fef08a" />
+  </g>
+  <!-- Vehicle 3 Trajectory Arrow -->
+  <path d="M 410 260 L 260 260" fill="none" stroke="#16a34a" stroke-width="4" stroke-dasharray="8,6" marker-end="url(#arrow-green)" />
+
+  <!-- Info Callout Box -->
+  <rect x="15" y="15" width="190" height="90" rx="8" fill="#1e293b" opacity="0.9" stroke="#475569" stroke-width="1.5" />
+  <text x="25" y="35" fill="#f8fafc" font-family="sans-serif" font-size="12" font-weight="bold">Intersection Scenario</text>
+  <text x="25" y="55" fill="#93c5fd" font-family="sans-serif" font-size="11">Vehicle [1] : Priority Road</text>
+  <text x="25" y="73" fill="#fca5a5" font-family="sans-serif" font-size="11">Vehicle [2] : Turning Left</text>
+  <text x="25" y="91" fill="#86efac" font-family="sans-serif" font-size="11">Vehicle [3] : Facing Yield</text>
+</svg>

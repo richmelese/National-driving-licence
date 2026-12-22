@@ -12,33 +12,50 @@ import {
   Post,
   Query,
 } from '@nestjs/common';
+import { JwtService } from '@nestjs/jwt';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
+import { Throttle } from '@nestjs/throttler';
 import { IdentityVerification, Role, Sex } from '@prisma/client';
-import { IsDateString, IsEnum, IsIn, IsOptional, IsString, Length, MinLength } from 'class-validator';
+import { IsDateString, IsEnum, IsIn, IsOptional, IsString, Length, Matches, MinLength } from 'class-validator';
 import { EDUCATION_LEVELS } from '@dms/shared';
 import { AuditService } from '../common/audit';
 import { AuthUser, CurrentUser, Roles } from '../common/auth';
 import { DataCryptoService } from '../common/data-crypto.service';
 import { NumberingService } from '../common/numbering.service';
-import { FaydaService } from '../integrations/integrations.module';
+import { FaydaKyc, FaydaService } from '../integrations/integrations.module';
 import { PrismaService } from '../prisma/prisma.service';
 
+export class FaydaOtpDto {
+  @IsString() @Matches(/^[\d\s-]{12,24}$/, { message: 'Enter the 16-digit Fayda number' }) faydaNumber!: string;
+}
+
+export class FaydaVerifyDto {
+  @IsString() transactionId!: string;
+  @IsString() @Matches(/^\d{6}$/, { message: 'The code has 6 digits' }) otp!: string;
+}
+
 export class RegisterDriverDto {
-  /** Fayda number. Required unless identityVerification is MANUAL_EXCEPTION. */
+  /** Fayda number. Required unless identityVerification is MANUAL_EXCEPTION or a faydaToken is given. */
   @IsOptional() @IsString() faydaNumber?: string;
+  /** Token from POST /drivers/fayda/verify: name, sex, date of birth, phone and region then come from Fayda. */
+  @IsOptional() @IsString() faydaToken?: string;
+  /** Second contact number typed by the officer (not from Fayda). */
+  @IsOptional() @Matches(/^\+?[\d\s-]{9,16}$/, { message: 'Alternative phone: 9 to 16 digits' }) alternatePhone?: string;
   @IsOptional() @IsEnum(IdentityVerification) identityVerification?: IdentityVerification;
   /** Passport / diplomatic ID for manual-exception identities. */
   @IsOptional() @IsString() alternateIdNumber?: string;
-  @IsString() @Length(2, 120) fullName!: string;
+  @IsOptional() @IsString() @Length(2, 120) fullName?: string;
   @IsOptional() @IsString() fullNameAm?: string;
-  @IsDateString() dateOfBirth!: string;
-  @IsEnum(Sex) sex!: Sex;
+  @IsOptional() @IsDateString() dateOfBirth?: string;
+  @IsOptional() @IsEnum(Sex) sex?: Sex;
   @IsOptional() @IsString() phone?: string;
   @IsOptional() @IsString() region?: string;
   @IsOptional() @IsIn(EDUCATION_LEVELS) educationLevel?: string;
 }
 
 export class UpdateDriverDto {
+  /** Empty string clears it. */
+  @IsOptional() @Matches(/^(\+?[\d\s-]{9,16})?$/, { message: 'Alternative phone: 9 to 16 digits' }) alternatePhone?: string;
   @IsOptional() @IsString() @Length(2, 120) fullName?: string;
   @IsOptional() @IsString() fullNameAm?: string;
   @IsOptional() @IsDateString() dateOfBirth?: string;
@@ -79,7 +96,37 @@ export class DriversService {
     private readonly crypto: DataCryptoService,
     private readonly fayda: FaydaService,
     private readonly audit: AuditService,
+    private readonly jwt: JwtService,
   ) {}
+
+  /** Fayda eKYC step 1: a one-time code goes to the phone registered with the ID. */
+  async faydaOtp(dto: FaydaOtpDto) {
+    const r = await this.fayda.requestOtp(dto.faydaNumber);
+    return this.fayda.mock ? r : { ...r, devOtp: undefined };
+  }
+
+  /**
+   * Fayda eKYC step 2: the holder's code releases their data. Returns the data for the form and a
+   * signed 15-minute token; registration takes the identity fields from the token, not the form.
+   */
+  async faydaVerify(dto: FaydaVerifyDto, actor: AuthUser) {
+    const { digits, kyc } = await this.fayda.confirmOtp(dto.transactionId, dto.otp);
+    const faydaRefHash = this.crypto.hashFayda(digits);
+    const existing = await this.prisma.driver.findUnique({ where: { faydaRefHash }, select: { id: true, ndin: true, fullName: true, mergedIntoId: true } });
+    await this.audit.log({ actor, action: 'FAYDA_EKYC', entity: 'Driver', entityId: existing?.id, details: { last4: digits.slice(-4), existing: !!existing } });
+    const faydaToken = await this.jwt.signAsync({ purpose: 'fayda-kyc', fin: this.crypto.encrypt(digits), kyc, by: actor.id }, { expiresIn: '15m' });
+    return { faydaToken, faydaLast4: digits.slice(-4), identity: kyc, existingDriver: existing && !existing.mergedIntoId ? { id: existing.id, ndin: existing.ndin, fullName: existing.fullName } : null };
+  }
+
+  private async readFaydaToken(token: string, actor: AuthUser): Promise<{ digits: string; kyc: FaydaKyc }> {
+    try {
+      const p = await this.jwt.verifyAsync(token);
+      if (p.purpose !== 'fayda-kyc' || p.by !== actor.id) throw new Error();
+      return { digits: this.crypto.decrypt(p.fin), kyc: p.kyc };
+    } catch {
+      throw new BadRequestException('The Fayda verification has expired. Verify the number again.');
+    }
+  }
 
   /** Updates contact and demographic data; identity fields need Fayda re-verification. */
   async update(id: string, dto: UpdateDriverDto, actor: AuthUser) {
@@ -143,20 +190,32 @@ export class DriversService {
     const mode = dto.identityVerification ?? IdentityVerification.FAYDA;
     let faydaRefHash: string | undefined;
     let faydaLast4: string | undefined;
+    let kycAt: Date | undefined;
 
-    if (mode === IdentityVerification.FAYDA) {
-      if (!dto.faydaNumber) throw new BadRequestException('faydaNumber is required for Fayda verification');
+    if (mode === IdentityVerification.FAYDA && dto.faydaToken) {
+      // eKYC: the identity fields are the ones Fayda released, never what was typed.
+      const { digits, kyc } = await this.readFaydaToken(dto.faydaToken, actor);
+      Object.assign(dto, { fullName: kyc.fullName, fullNameAm: kyc.fullNameAm ?? dto.fullNameAm, sex: kyc.sex, dateOfBirth: kyc.dateOfBirth, phone: kyc.phone ?? dto.phone, region: kyc.region ?? dto.region });
+      faydaRefHash = this.crypto.hashFayda(digits);
+      faydaLast4 = digits.slice(-4);
+      kycAt = new Date();
+    } else if (mode === IdentityVerification.FAYDA) {
+      if (!dto.faydaNumber) throw new BadRequestException('Verify the Fayda number with the one-time code first');
+      if (!dto.fullName || !dto.dateOfBirth) throw new BadRequestException('fullName and dateOfBirth are required');
       const result = await this.fayda.verify(dto.faydaNumber, { fullName: dto.fullName, dateOfBirth: dto.dateOfBirth });
       if (!result.verified) throw new BadRequestException(`Fayda verification failed: ${result.reason ?? 'not verified'}`);
       faydaRefHash = this.crypto.hashFayda(dto.faydaNumber);
       faydaLast4 = dto.faydaNumber.replace(/\D/g, '').slice(-4);
-      const existing = await this.prisma.driver.findUnique({ where: { faydaRefHash }, select: { ndin: true } });
-      if (existing) throw new ConflictException({ message: 'This person is already registered', ndin: existing.ndin });
     } else {
       if (!dto.alternateIdNumber) throw new BadRequestException('alternateIdNumber is required for a manual identity exception');
       if (actor.role !== Role.LICENSING_OFFICER && actor.role !== Role.MOL_ADMIN && actor.role !== Role.REGIONAL_SCREENER) {
         throw new BadRequestException('Manual identity exceptions must be recorded by a licensing or screening officer');
       }
+    }
+    if (!dto.fullName || !dto.dateOfBirth || !dto.sex) throw new BadRequestException('Full name, date of birth and sex are required');
+    if (faydaRefHash) {
+      const existing = await this.prisma.driver.findUnique({ where: { faydaRefHash }, select: { ndin: true } });
+      if (existing) throw new ConflictException({ message: 'This person is already registered', ndin: existing.ndin });
     }
 
     const possibleDuplicates = await this.prisma.driver.findMany({
@@ -176,6 +235,8 @@ export class DriversService {
         dateOfBirth: new Date(dto.dateOfBirth),
         sex: dto.sex,
         phone: dto.phone,
+        alternatePhone: dto.alternatePhone,
+        faydaKycAt: kycAt,
         region: dto.region ?? actor.region ?? undefined,
         educationLevel: dto.educationLevel,
       },
@@ -214,6 +275,8 @@ export class DriversService {
       where: { OR: [{ id }, { ndin: id.toUpperCase() }] },
       select: {
         ...DRIVER_SUMMARY,
+        alternatePhone: true,
+        faydaKycAt: true,
         educationLevel: true,
         mergedIntoId: true,
         penalties: { orderBy: { at: 'desc' }, take: 20 },
@@ -239,13 +302,29 @@ export class DriversService {
 export class DriversController {
   constructor(private readonly drivers: DriversService) {}
 
+  /** Fayda eKYC: send the one-time code to the ID holder's registered phone. */
+  @Throttle({ default: { limit: 10, ttl: 60_000 } })
+  @Roles(Role.LICENSING_OFFICER, Role.REGIONAL_SCREENER, Role.TRAINING_INSTITUTION)
+  @Post('fayda/otp')
+  faydaOtp(@Body() dto: FaydaOtpDto) {
+    return this.drivers.faydaOtp(dto);
+  }
+
+  /** Fayda eKYC: the holder's code releases name, sex, date of birth, phone and region. */
+  @Throttle({ default: { limit: 20, ttl: 60_000 } })
+  @Roles(Role.LICENSING_OFFICER, Role.REGIONAL_SCREENER, Role.TRAINING_INSTITUTION)
+  @Post('fayda/verify')
+  faydaVerify(@Body() dto: FaydaVerifyDto, @CurrentUser() user: AuthUser) {
+    return this.drivers.faydaVerify(dto, user);
+  }
+
   @Roles(Role.LICENSING_OFFICER, Role.REGIONAL_SCREENER, Role.TRAINING_INSTITUTION)
   @Post()
   register(@Body() dto: RegisterDriverDto, @CurrentUser() user: AuthUser) {
     return this.drivers.register(dto, user);
   }
 
-  @Roles(Role.LICENSING_OFFICER, Role.REGIONAL_SCREENER, Role.MOL_REVIEWER, Role.TRAINING_INSTITUTION, Role.EXAMINER, Role.HEALTH_FACILITY, Role.TRAFFIC_POLICE)
+  @Roles(Role.LICENSING_OFFICER, Role.REGIONAL_SCREENER, Role.MOL_REVIEWER, Role.TRAINING_INSTITUTION, Role.EXAMINER, Role.HEALTH_FACILITY, Role.TRAFFIC_POLICE, Role.LICENSING_APPROVER, Role.CARD_PRINTER, Role.LEGACY_OFFICER, Role.REGIONAL_SUPERVISOR, Role.LICENSING_SUPERVISOR, Role.TEST_CENTRE_MANAGER, Role.INVIGILATOR)
   @Get()
   list(@Query('q') q?: string, @Query('skip') skip?: string, @Query('take') take?: string) {
     return q ? this.drivers.search(q) : this.drivers.list(Number(skip) || 0, Number(take) || 50);
@@ -263,7 +342,7 @@ export class DriversController {
     return this.drivers.update(id, dto, user);
   }
 
-  @Roles(Role.LICENSING_OFFICER, Role.REGIONAL_SCREENER, Role.MOL_REVIEWER, Role.LEAD_EXECUTIVE, Role.TRAINING_INSTITUTION, Role.EXAMINER, Role.HEALTH_FACILITY)
+  @Roles(Role.LICENSING_OFFICER, Role.REGIONAL_SCREENER, Role.MOL_REVIEWER, Role.LEAD_EXECUTIVE, Role.TRAINING_INSTITUTION, Role.EXAMINER, Role.HEALTH_FACILITY, Role.LICENSING_APPROVER, Role.CARD_PRINTER, Role.LEGACY_OFFICER, Role.REGIONAL_SUPERVISOR, Role.LICENSING_SUPERVISOR, Role.TEST_CENTRE_MANAGER, Role.INVIGILATOR)
   @Get(':id')
   get(@Param('id') id: string) {
     return this.drivers.get(id);

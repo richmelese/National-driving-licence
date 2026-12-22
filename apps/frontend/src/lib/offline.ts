@@ -108,3 +108,89 @@ export async function verifyOffline(input: string, cache: KeyCache): Promise<Off
     reason: 'Authentic credential. Offline check confirms authenticity and expiry only — suspension or revocation after issue needs the online check.',
   };
 }
+
+// ─────────── Offline capture queue (W9.2) ───────────
+// Violations and offences recorded without signal are kept on the device with a client-generated
+// UUID (`clientRef`) and the capture time (`recordedAt`). The server stores each clientRef once, so a
+// record synced twice (e.g. the connection dropped after the server saved it) is never duplicated.
+
+const QUEUE = 'dms.offlineQueue';
+
+export type QueuePath = '/tint/violations' | '/penalties';
+
+export interface QueuedRecord {
+  clientRef: string;
+  path: QueuePath;
+  body: Record<string, unknown>;
+  queuedAt: string;
+  /** Set when the server refused the record (it stays until the officer discards it). */
+  lastError?: string;
+}
+
+export function newClientRef(): string {
+  if (globalThis.crypto?.randomUUID) return globalThis.crypto.randomUUID();
+  const b = new Uint8Array(16);
+  globalThis.crypto.getRandomValues(b);
+  b[6] = (b[6]! & 0x0f) | 0x40;
+  b[8] = (b[8]! & 0x3f) | 0x80;
+  const h = Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('');
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
+}
+
+export function loadQueue(): QueuedRecord[] {
+  try {
+    return JSON.parse(localStorage.getItem(QUEUE) ?? '[]') as QueuedRecord[];
+  } catch {
+    return [];
+  }
+}
+
+function saveQueue(q: QueuedRecord[]) {
+  localStorage.setItem(QUEUE, JSON.stringify(q));
+}
+
+/** Adds clientRef and recordedAt to a record so it can be sent now or later with the same identity. */
+export function stamp(body: Record<string, unknown>): Record<string, unknown> & { clientRef: string; recordedAt: string } {
+  return { ...body, clientRef: newClientRef(), recordedAt: new Date().toISOString() };
+}
+
+export function enqueue(path: QueuePath, stamped: Record<string, unknown> & { clientRef: string }): QueuedRecord[] {
+  const q = loadQueue().filter((r) => r.clientRef !== stamped.clientRef);
+  q.push({ clientRef: stamped.clientRef, path, body: stamped, queuedAt: new Date().toISOString() });
+  saveQueue(q);
+  return q;
+}
+
+export function discardQueued(clientRef: string): QueuedRecord[] {
+  const q = loadQueue().filter((r) => r.clientRef !== clientRef);
+  saveQueue(q);
+  return q;
+}
+
+/** True for a failure caused by having no connection (as opposed to the server refusing the record). */
+export function isNetworkError(e: unknown): boolean {
+  return e instanceof TypeError || (typeof navigator !== 'undefined' && !navigator.onLine);
+}
+
+/**
+ * Sends queued records in capture order. Records the server accepts (or already had) leave the
+ * queue; refused records stay with the reason; a network failure stops the run.
+ */
+export async function syncQueue(send: (path: QueuePath, body: Record<string, unknown>) => Promise<unknown>) {
+  let synced = 0;
+  let refused = 0;
+  for (const r of loadQueue()) {
+    try {
+      await send(r.path, r.body);
+      discardQueued(r.clientRef);
+      synced++;
+    } catch (e) {
+      if (isNetworkError(e)) break;
+      const status = (e as { status?: number }).status;
+      if (status === 401 || status === 429 || (status !== undefined && status >= 500)) break;
+      refused++;
+      saveQueue(loadQueue().map((x) => (x.clientRef === r.clientRef ? { ...x, lastError: e instanceof Error ? e.message : String(e) } : x)));
+    }
+  }
+  return { synced, refused, remaining: loadQueue() };
+}

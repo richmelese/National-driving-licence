@@ -1,7 +1,7 @@
 import { TintPermitType } from '@prisma/client';
 import { GLASS_POSITIONS, GlassPosition } from '@dms/shared';
 import { Type } from 'class-transformer';
-import { ArrayMaxSize, ArrayMinSize, IsArray, IsBoolean, IsDateString, IsEnum, IsIn, IsNumber, IsOptional, IsString, Max, Min, MinLength, ValidateNested } from 'class-validator';
+import { ArrayMaxSize, ArrayMinSize, IsArray, IsBoolean, IsDateString, IsEmail, IsEnum, IsIn, IsNumber, IsOptional, IsString, IsUUID, Matches, Max, Min, MinLength, ValidateNested } from 'class-validator';
 
 export class ApplyTintDto {
   @IsEnum(TintPermitType) type!: TintPermitType;
@@ -57,9 +57,14 @@ export class VltReadingDto {
 export class MeasurementDto {
   @IsString() plateNumber!: string;
   @IsArray() @ArrayMinSize(1) @ValidateNested({ each: true }) @Type(() => VltReadingDto) readings!: VltReadingDto[];
+  /** Serial of a meter on the VLT meter register (GET /meters). */
   @IsString() meterSerial!: string;
-  /** Annual calibration by the National Metrology Institute. */
-  @IsDateString() meterCalibratedAt!: string;
+  /**
+   * Deprecated: the calibration now comes from the meter register. Still accepted for older
+   * clients; a stated calibration older than 12 months is refused.
+   */
+  @IsOptional() @IsDateString() meterCalibratedAt?: string;
+  /** Deprecated: taken from the meter register. */
   @IsOptional() @IsString() calibrationCertRef?: string;
   @IsString() place!: string;
 }
@@ -68,6 +73,45 @@ export class ViolationDto extends MeasurementDto {
   @IsOptional() @IsString() notes?: string;
   /** Licence number of the driver at the wheel, so the violation joins their penalty record. */
   @IsOptional() @IsString() driverLicenceNumber?: string;
+  /** Device-generated UUID: an offline record synced twice is stored once. */
+  @IsOptional() @IsUUID() clientRef?: string;
+  /** When the check was made on the device (offline capture); defaults to now. */
+  @IsOptional() @IsDateString() recordedAt?: string;
+}
+
+export class ReturnForCorrectionDto {
+  /** What the applicant must correct (documents or fields). */
+  @IsString() @MinLength(5) note!: string;
+}
+
+export class ResubmitDto {
+  /** What was corrected. */
+  @IsString() @MinLength(5) note!: string;
+  @IsOptional() @IsString() @MinLength(10) justification?: string;
+  @IsOptional() @IsDateString() groundEndsAt?: string;
+  @IsOptional() @IsString() institutionRequestRef?: string;
+  @IsOptional() @IsArray() @ArrayMinSize(1) @ArrayMaxSize(10) @IsString({ each: true }) authorizedLicenceNumbers?: string[];
+  @IsOptional() @IsString() @MinLength(20) securityAssessment?: string;
+}
+
+export class SensitiveViewDto {
+  @IsIn(['medicalFindings', 'securityAssessment']) field!: 'medicalFindings' | 'securityAssessment';
+  /** Stated reason for viewing (§12); logged. */
+  @IsString() @MinLength(5) reason!: string;
+}
+
+export class BoardMemberDto {
+  /** A HOSPITAL_MEDICAL_BOARD organization. */
+  @IsString() organizationId!: string;
+  @IsEmail() email!: string;
+  @IsString() @MinLength(3) fullName!: string;
+  /** Password policy: 10+ characters with upper and lower case letters, a digit and a symbol. */
+  @IsString() @MinLength(10) @Matches(/(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[^A-Za-z0-9])/, { message: 'Password needs upper and lower case letters, a digit and a symbol' }) password!: string;
+  @IsOptional() @IsString() region?: string;
+}
+
+export class BoardMemberStatusDto {
+  @IsBoolean() active!: boolean;
 }
 
 export class TerminateDto {

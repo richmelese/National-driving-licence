@@ -1,10 +1,10 @@
 import { BadRequestException, Body, Controller, Get, Injectable, Module, NotFoundException, Post, Query } from '@nestjs/common';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
-import { LicenceEventType, LicenceStatus, Role } from '@prisma/client';
-import { OFFENCES, PENALTY_SUSPENSION_POINTS, PENALTY_WINDOW_MONTHS, pointsInWindow } from '@dms/shared';
+import { LicenceEventType, LicenceStatus, Prisma, Role } from '@prisma/client';
+import { OFFENCES, OFFLINE_SYNC_MAX_DAYS, PENALTY_SUSPENSION_POINTS, PENALTY_WINDOW_MONTHS, pointsInWindow } from '@dms/shared';
 import { Type } from 'class-transformer';
-import { IsIn, IsInt, IsOptional, IsString, Max, Min, MinLength } from 'class-validator';
-import { AuthUser, CurrentUser, Roles } from '../common/auth';
+import { IsDateString, IsIn, IsInt, IsOptional, IsString, IsUUID, Max, Min, MinLength } from 'class-validator';
+import { AuthUser, CurrentUser, Roles, userHas } from '../common/auth';
 import { NotificationsService } from '../common/notifications.service';
 import { LicencesModule } from '../licences/licences.module';
 import { LicencesService } from '../licences/licences.service';
@@ -20,6 +20,36 @@ export class RecordOffenceDto {
   @IsOptional() @Type(() => Number) @IsInt() @Min(1) @Max(12) points?: number;
   @IsOptional() @IsString() plateNumber?: string;
   @IsString() place!: string;
+  /** Device-generated UUID: an offline record synced twice is stored once. */
+  @IsOptional() @IsUUID() clientRef?: string;
+  /** When the offence was recorded on the device (offline capture); defaults to now. */
+  @IsOptional() @IsDateString() recordedAt?: string;
+}
+
+/**
+ * Time of an offline capture: not in the future (5 minutes clock tolerance) and not older than
+ * OFFLINE_SYNC_MAX_DAYS.
+ */
+export function offlineCaptureTime(recordedAt?: string): Date {
+  const now = new Date();
+  if (!recordedAt) return now;
+  const at = new Date(recordedAt);
+  if (at.getTime() > now.getTime() + 5 * 60_000) throw new BadRequestException('recordedAt cannot be in the future');
+  if (now.getTime() - at.getTime() > OFFLINE_SYNC_MAX_DAYS * 864e5) throw new BadRequestException(`Offline records must be synced within ${OFFLINE_SYNC_MAX_DAYS} days`);
+  return at;
+}
+
+export const isUniqueViolation = (e: unknown) => e instanceof Prisma.PrismaClientKnownRequestError && e.code === 'P2002';
+
+export class EnforcementReportQuery {
+  @IsOptional() @IsDateString() from?: string;
+  @IsOptional() @IsDateString() to?: string;
+  /** Part of the place name (area). */
+  @IsOptional() @IsString() place?: string;
+  /** TINT, OFFENCE (all licence offences) or one offence code. */
+  @IsOptional() @IsString() type?: string;
+  /** Tint sanction step 1–3. */
+  @IsOptional() @Type(() => Number) @IsInt() @Min(1) @Max(3) step?: number;
 }
 
 export interface OffenceInput {
@@ -32,6 +62,7 @@ export interface OffenceInput {
   source?: 'POLICE' | 'PENALTY_SYSTEM' | 'TINT';
   tintViolationId?: string;
   at?: Date;
+  clientRef?: string;
 }
 
 @Injectable()
@@ -61,11 +92,17 @@ export class PenaltiesService {
     const offence = OFFENCES[input.offenceCode];
     if (!offence) throw new BadRequestException(`Unknown offence code ${input.offenceCode}`);
     if (input.offenceCode === 'OTHER' && !input.description) throw new BadRequestException('Describe the offence');
+    if (input.clientRef) {
+      const dup = await this.duplicate(input.clientRef, actor);
+      if (dup) return dup;
+    }
     const driver = await this.resolveDriver(input.driver);
     const at = input.at ?? new Date();
     const points = input.offenceCode === 'OTHER' && input.points ? input.points : offence.points;
 
-    const record = await this.prisma.penaltyRecord.create({
+    let record;
+    try {
+      record = await this.prisma.penaltyRecord.create({
       data: {
         driverId: driver.id,
         licenceNumber: driver.licence?.licenceNumber,
@@ -78,9 +115,15 @@ export class PenaltiesService {
         officerId: actor.id,
         source: input.source ?? 'POLICE',
         tintViolationId: input.tintViolationId,
+        clientRef: input.clientRef,
         at,
       },
     });
+    } catch (e) {
+      // The same offline record arrived twice at once: return the stored one.
+      if (input.clientRef && isUniqueViolation(e)) return (await this.duplicate(input.clientRef, actor))!;
+      throw e;
+    }
 
     const history = await this.prisma.penaltyRecord.findMany({ where: { driverId: driver.id }, select: { points: true, at: true } });
     const total = pointsInWindow(history, at);
@@ -101,7 +144,100 @@ export class PenaltiesService {
       }
     }
     await this.notifications.sms(driver.phone, `Offence recorded: ${record.description} (${points} points). Total in ${PENALTY_WINDOW_MONTHS} months: ${total}.`, { entity: 'PenaltyRecord', entityId: record.id });
-    return { record, totalPoints: total, threshold: PENALTY_SUSPENSION_POINTS, consequences };
+    return { record, totalPoints: total, threshold: PENALTY_SUSPENSION_POINTS, consequences, duplicate: false };
+  }
+
+  /** A repeat of an already-synced offline record returns the stored record instead of a second offence. */
+  private async duplicate(clientRef: string, actor: AuthUser) {
+    const record = await this.prisma.penaltyRecord.findUnique({ where: { clientRef } });
+    if (!record) return null;
+    if (record.officerId && record.officerId !== actor.id) throw new BadRequestException('This record reference belongs to another officer');
+    const history = await this.prisma.penaltyRecord.findMany({ where: { driverId: record.driverId }, select: { points: true, at: true } });
+    return { record, totalPoints: pointsInWindow(history, record.at), threshold: PENALTY_SUSPENSION_POINTS, consequences: [] as string[], duplicate: true };
+  }
+
+  /**
+   * Police supervisor (E2): violations by area, type and sanction step, with the recent review
+   * list. Supervisors see records of officers of their own organization (or region).
+   */
+  async enforcementReport(actor: AuthUser, q: EnforcementReportQuery) {
+    const national = userHas(actor, Role.MOL_REVIEWER);
+    let officerIds: string[] | undefined;
+    if (!national) {
+      const officers = await this.prisma.user.findMany({
+        where: actor.organizationId ? { organizationId: actor.organizationId } : { region: actor.region ?? '__none__' },
+        select: { id: true },
+      });
+      officerIds = officers.map((o) => o.id);
+    }
+    const at: Prisma.DateTimeFilter = {};
+    if (q.from) at.gte = new Date(q.from);
+    if (q.to) {
+      const to = new Date(q.to);
+      if (q.to.length <= 10) to.setDate(to.getDate() + 1);
+      at.lt = to;
+    }
+    const place = q.place ? { contains: q.place, mode: 'insensitive' as const } : undefined;
+    const wantTint = !q.type || q.type === 'TINT';
+    const wantOffences = !q.type || q.type !== 'TINT';
+    const offenceCode = q.type && q.type !== 'TINT' && q.type !== 'OFFENCE' ? q.type : undefined;
+
+    const tint = wantTint
+      ? await this.prisma.tintViolation.findMany({
+          where: { officerId: officerIds ? { in: officerIds } : undefined, at, place, sanctionStep: q.step },
+          include: { vehicle: { select: { plateNumber: true } } },
+          orderBy: { at: 'desc' },
+          take: 2000,
+        })
+      : [];
+    // Tint violations also create a penalty record (source TINT); count them once, as tint.
+    const offences = wantOffences && !q.step
+      ? await this.prisma.penaltyRecord.findMany({
+          where: { officerId: officerIds ? { in: officerIds } : undefined, at, place, offenceCode, source: { not: 'TINT' } },
+          include: { driver: { select: { fullName: true, ndin: true } } },
+          orderBy: { at: 'desc' },
+          take: 2000,
+        })
+      : [];
+
+    const officerNames = new Map(
+      (await this.prisma.user.findMany({ where: { id: { in: [...new Set([...tint.map((t) => t.officerId), ...offences.map((o) => o.officerId).filter((x): x is string => !!x)])] } }, select: { id: true, fullName: true, officerId: true } }))
+        .map((u) => [u.id, u.officerId ? `${u.fullName} (${u.officerId})` : u.fullName]),
+    );
+
+    const byPlace = new Map<string, { place: string; tint: number; offences: number; total: number }>();
+    const bump = (p: string | null | undefined, kind: 'tint' | 'offences') => {
+      const key = (p ?? 'Unknown').trim() || 'Unknown';
+      const row = byPlace.get(key.toLowerCase()) ?? { place: key, tint: 0, offences: 0, total: 0 };
+      row[kind]++;
+      row.total++;
+      byPlace.set(key.toLowerCase(), row);
+    };
+    tint.forEach((t) => bump(t.place, 'tint'));
+    offences.forEach((o) => bump(o.place, 'offences'));
+
+    const byType = new Map<string, number>();
+    if (tint.length) byType.set('TINT', tint.length);
+    offences.forEach((o) => byType.set(o.offenceCode, (byType.get(o.offenceCode) ?? 0) + 1));
+
+    const bySanctionStep = [1, 2, 3].map((step) => ({ step, count: tint.filter((t) => t.sanctionStep === step).length }));
+
+    const recent = [
+      ...tint.map((t) => ({ kind: 'TINT', id: t.id, at: t.at, place: t.place, plateNumber: t.vehicle.plateNumber, detail: `Tint violation, sanction step ${t.sanctionStep}${t.notes ? ` — ${t.notes}` : ''}`, sanctionStep: t.sanctionStep as number | null, officer: officerNames.get(t.officerId) ?? null })),
+      ...offences.map((o) => ({ kind: 'OFFENCE', id: o.id, at: o.at, place: o.place, plateNumber: o.plateNumber, detail: `${o.offenceCode}: ${o.description} (${o.points} pts) — ${o.driver.fullName}`, sanctionStep: null, officer: o.officerId ? officerNames.get(o.officerId) ?? null : null })),
+    ]
+      .sort((a, b) => b.at.getTime() - a.at.getTime())
+      .slice(0, 100);
+
+    return {
+      scope: national ? 'national' : actor.organizationId ? 'organization' : 'region',
+      filters: q,
+      totals: { tint: tint.length, offences: offences.length, all: tint.length + offences.length },
+      byPlace: [...byPlace.values()].sort((a, b) => b.total - a.total),
+      byType: [...byType.entries()].map(([type, count]) => ({ type, count })).sort((a, b) => b.count - a.count),
+      bySanctionStep,
+      recent,
+    };
   }
 
   async history(ref: string) {
@@ -140,10 +276,18 @@ export class PenaltiesController {
   @Roles(Role.TRAFFIC_POLICE)
   @Post()
   record(@Body() dto: RecordOffenceDto, @CurrentUser() u: AuthUser) {
-    return this.penalties.record({ ...dto, source: 'POLICE' }, u);
+    const { recordedAt, ...rest } = dto;
+    return this.penalties.record({ ...rest, at: offlineCaptureTime(recordedAt), source: 'POLICE' }, u);
   }
 
-  @Roles(Role.TRAFFIC_POLICE, Role.LICENSING_OFFICER, Role.MOL_REVIEWER)
+  /** Police supervisor report (E2): by area, type and sanction step, with filters. */
+  @Roles(Role.POLICE_SUPERVISOR, Role.MOL_REVIEWER)
+  @Get('report')
+  report(@CurrentUser() u: AuthUser, @Query() q: EnforcementReportQuery) {
+    return this.penalties.enforcementReport(u, q);
+  }
+
+  @Roles(Role.TRAFFIC_POLICE, Role.POLICE_SUPERVISOR, Role.LICENSING_OFFICER, Role.MOL_REVIEWER)
   @Get()
   list(@CurrentUser() u: AuthUser, @Query('driver') driver?: string) {
     if (driver) return this.penalties.history(driver);

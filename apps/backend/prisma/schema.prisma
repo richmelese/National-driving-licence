@@ -33,6 +33,34 @@ enum Role {
   POLICE_COMMISSION
   /// Appointing federal or regional institution (appointee permits).
   APPOINTING_INSTITUTION
+  /// L2 — approves issuance, renewal, replacement, conversion; suspends or revokes.
+  LICENSING_APPROVER
+  /// L3 — prints approved cards and records handover.
+  CARD_PRINTER
+  /// L4 — enters and verifies legacy licences against registers.
+  LEGACY_OFFICER
+  /// L6 — test centre schedules, seats, examiner assignment.
+  TEST_CENTRE_MANAGER
+  /// L7 — identity check at the door; starts and supervises computer-based tests.
+  INVIGILATOR
+  /// L10 — regional bureau supervisor: monitoring, second-level complaints, regional reports.
+  REGIONAL_SUPERVISOR
+  /// M4 — Ministry licensing supervisor: national monitoring, third-level licence complaints, examiner approval.
+  LICENSING_SUPERVISOR
+  /// M5 — maintains master data (changes need a second approver).
+  MASTER_DATA_MANAGER
+  /// M6 — writes and translates test questions.
+  QUESTION_AUTHOR
+  /// M6 — reviews and approves test questions (never their own).
+  QUESTION_REVIEWER
+  /// M7 — read-only audit trail and special-case reports.
+  AUDITOR
+  /// M8 — national dashboards and reports.
+  ANALYST
+  /// E2 — reviews violations, manages officer devices.
+  POLICE_SUPERVISOR
+  /// S2 — creates users and assigns roles within one organization.
+  ORG_ADMIN
 }
 
 enum OrganizationType {
@@ -51,41 +79,57 @@ enum OrganizationType {
 }
 
 model Organization {
-  id        String           @id @default(uuid())
-  name      String
-  type      OrganizationType
-  region    String?
+  id                 String           @id @default(uuid())
+  name               String
+  type               OrganizationType
+  region             String?
   /// For installers / inspection stations: registration is required before recording VLT.
   registrationNumber String?
   /// Ministry accreditation for training institutions, test centres and health facilities (Module 1).
   accreditationNo    String?
   accreditedUntil    DateTime?
   accreditationNote  String?
-  active    Boolean          @default(true)
-  users     User[]
-  createdAt DateTime         @default(now())
+  active             Boolean          @default(true)
+  users              User[]
+  createdAt          DateTime         @default(now())
 }
 
 model User {
-  id             String        @id @default(uuid())
-  email          String        @unique
-  passwordHash   String
-  fullName       String
-  role           Role
-  region         String?
-  organization   Organization? @relation(fields: [organizationId], references: [id])
-  organizationId String?
-  language       String        @default("en")
+  id                           String        @id @default(uuid())
+  email                        String        @unique
+  passwordHash                 String
+  fullName                     String
+  role                         Role
+  region                       String?
+  organization                 Organization? @relation(fields: [organizationId], references: [id])
+  organizationId               String?
+  language                     String        @default("en")
   /// Examiner licence (§5.4.2: examiners must be licensed and independent of training institutions).
   professionalLicenceNo        String?
   professionalLicenceExpiresAt DateTime?
   /// Account lockout after repeated failed sign-ins.
-  failedLogins   Int           @default(0)
-  lockedUntil    DateTime?
-  lastLoginAt    DateTime?
-  passwordChangedAt DateTime?
-  active         Boolean       @default(true)
-  createdAt      DateTime      @default(now())
+  failedLogins                 Int           @default(0)
+  lockedUntil                  DateTime?
+  lastLoginAt                  DateTime?
+  passwordChangedAt            DateTime?
+  /// Additional roles held by the same person (never a conflicting pair — see CONFLICTING_ROLES).
+  extraRoles                   Role[]        @default([])
+  /// Last authenticated request, for the staff idle timeout.
+  lastSeenAt                   DateTime?
+  /// One-time sign-in code (hashed) and its expiry.
+  otpHash                      String?
+  otpExpiresAt                 DateTime?
+  otpAttempts                  Int           @default(0)
+  /// Applicant accounts linked to their own national driver record (self-service).
+  driverId                     String?       @unique
+  /// Traffic police: officer ID and app PIN (hashed).
+  officerId                    String?       @unique
+  pinHash                      String?
+  /// Examiner registration approved by the Ministry licensing supervisor (W10.2).
+  examinerApprovedAt           DateTime?
+  examinerApprovedById         String?
+  active                       Boolean       @default(true)
+  createdAt                    DateTime      @default(now())
 }
 
 /// Atomic counters for NDIN, licence numbers and permit numbers.
@@ -135,9 +179,9 @@ model Vehicle {
   tintExempt     Boolean    @default(false)
   syncedAt       DateTime   @default(now())
 
-  tintPermits    TintPermit[]
-  measurements   VltMeasurement[]
-  violations     TintViolation[]
+  tintPermits  TintPermit[]
+  measurements VltMeasurement[]
+  violations   TintViolation[]
 }
 
 // ───────────────────────────── National driver registry ─────────────────────────────
@@ -167,6 +211,10 @@ model Driver {
   dateOfBirth          DateTime
   sex                  Sex
   phone                String?
+  /// Second contact number given by the driver (not from Fayda).
+  alternatePhone       String?
+  /// Phone, name, sex, date of birth and region were filled from Fayda eKYC (OTP approved by the holder).
+  faydaKycAt           DateTime?
   region               String?
   educationLevel       String?
   /// Set when this record was merged into another (duplicate resolution); the record is then read-only.
@@ -180,7 +228,7 @@ model Driver {
   tests           TestResult[]
   medicals        MedicalResult[]
   legacyLicences  LegacyLicence[]
-  heldPermits     TintPermit[]       @relation("PermitHolder")
+  heldPermits     TintPermit[]                 @relation("PermitHolder")
   authorizedFor   TintPermitDriver[]
   penalties       PenaltyRecord[]
   foreignLicences ForeignLicence[]
@@ -191,40 +239,40 @@ model Driver {
 // ───────────────────────────── Module 1: Driver Licence ─────────────────────────────
 
 model TrainingRecord {
-  id            String   @id @default(uuid())
-  driver        Driver   @relation(fields: [driverId], references: [id])
-  driverId      String
-  institutionId String?
-  category      String
+  id                String    @id @default(uuid())
+  driver            Driver    @relation(fields: [driverId], references: [id])
+  driverId          String
+  institutionId     String?
+  category          String
   /// Total hours (theory + practical).
-  hours         Int
-  theoryHours   Int      @default(0)
-  practicalHours Int     @default(0)
-  startedAt     DateTime?
-  completedAt   DateTime
-  instructorName String?
+  hours             Int
+  theoryHours       Int       @default(0)
+  practicalHours    Int       @default(0)
+  startedAt         DateTime?
+  completedAt       DateTime
+  instructorName    String?
   certificateNumber String?
-  createdAt     DateTime @default(now())
+  createdAt         DateTime  @default(now())
 }
 
 /// Category master data (Annex 1 and 2). Seeded from the shared defaults; the Ministry maintains it.
 model CategoryRule {
-  category           String   @id
-  vehicles           String
-  minAge             Int
-  healthGroup        Int
+  category                 String   @id
+  vehicles                 String
+  minAge                   Int
+  healthGroup              Int
   /// Minimum education level (see EDUCATION_LEVELS in @dms/shared).
-  minEducation       String
+  minEducation             String
   /// Years the prerequisite category must have been held.
-  minExperienceYears Int      @default(0)
-  requires           String[]
-  includes           String[]
-  allowsTrailerEndorsement Boolean @default(false)
-  minTheoryHours     Int      @default(0)
-  minPracticalHours  Int      @default(0)
-  active             Boolean  @default(true)
-  updatedAt          DateTime @updatedAt
-  updatedById        String?
+  minExperienceYears       Int      @default(0)
+  requires                 String[]
+  includes                 String[]
+  allowsTrailerEndorsement Boolean  @default(false)
+  minTheoryHours           Int      @default(0)
+  minPracticalHours        Int      @default(0)
+  active                   Boolean  @default(true)
+  updatedAt                DateTime @updatedAt
+  updatedById              String?
 }
 
 /// Licence code master data (Annex 2): medical and restriction codes printed on the card.
@@ -252,18 +300,20 @@ enum TestType {
 }
 
 model TestResult {
-  id          String   @id @default(uuid())
-  driver      Driver   @relation(fields: [driverId], references: [id])
-  driverId    String
-  category    String
-  type        TestType
-  score       Int
-  passed      Boolean
-  examinerId  String
-  testCentre  String?
+  id           String   @id @default(uuid())
+  driver       Driver   @relation(fields: [driverId], references: [id])
+  driverId     String
+  category     String
+  type         TestType
+  score        Int
+  passed       Boolean
+  examinerId   String
+  testCentre   String?
   /// Camera / GPS evidence reference for practical tests.
-  evidenceRef String?
-  takenAt     DateTime @default(now())
+  evidenceRef  String?
+  /// Practical tests: examiner grading sheet { criteria[], criticalFaults[], ... }.
+  gradingSheet Json?
+  takenAt      DateTime @default(now())
 }
 
 model MedicalResult {
@@ -288,24 +338,24 @@ enum LicenceStatus {
 
 /// One card per person carrying all categories and codes.
 model Licence {
-  id                 String          @id @default(uuid())
-  licenceNumber      String          @unique
-  driver             Driver          @relation(fields: [driverId], references: [id])
-  driverId           String          @unique
-  status             LicenceStatus   @default(ACTIVE)
+  id                 String        @id @default(uuid())
+  licenceNumber      String        @unique
+  driver             Driver        @relation(fields: [driverId], references: [id])
+  driverId           String        @unique
+  status             LicenceStatus @default(ACTIVE)
   issuingAuthorityId String?
   region             String?
-  firstIssuedAt      DateTime        @default(now())
+  firstIssuedAt      DateTime      @default(now())
   noviceUntil        DateTime?
   /// Novice driver re-testing after a serious offence (§5.4.2).
-  retestRequired     Boolean         @default(false)
+  retestRequired     Boolean       @default(false)
   retestReason       String?
-  cardVersion        Int             @default(1)
-  createdAt          DateTime        @default(now())
-  updatedAt          DateTime        @updatedAt
+  cardVersion        Int           @default(1)
+  createdAt          DateTime      @default(now())
+  updatedAt          DateTime      @updatedAt
 
-  categories  LicenceCategoryGrant[]
-  events      LicenceEvent[]
+  categories LicenceCategoryGrant[]
+  events     LicenceEvent[]
 }
 
 enum GrantStatus {
@@ -392,6 +442,7 @@ model LegacyLicence {
   /// Year (1–3) of the conversion schedule; professional and expired licences go in year 1.
   scheduleYear       Int                      @default(1)
   appointmentAt      DateTime?
+  appointmentSlotId  String?
   /// One-year grace period for drivers with valid reasons (§5.4.3).
   graceUntil         DateTime?
   graceReason        String?
@@ -403,13 +454,13 @@ model LegacyLicence {
 
 /// Annex 3 conversion tables (Table ሀ, ለ, ሐ) held as master data, entered by MoL administrators.
 model LegacyConversionRule {
-  id             String           @id @default(uuid())
-  legalBasis     LegacyLegalBasis
-  legacyCategory String
-  newCategory    String
+  id              String           @id @default(uuid())
+  legalBasis      LegacyLegalBasis
+  legacyCategory  String
+  newCategory     String
   /// Code 79(…) restriction carried over, if any.
   restrictionCode String?
-  note           String?
+  note            String?
 
   @@unique([legalBasis, legacyCategory, newCategory])
 }
@@ -425,6 +476,8 @@ enum TintPermitType {
 }
 
 enum TintStatus {
+  /// Returned by the screener for the applicant to correct and resubmit.
+  RETURNED_FOR_CORRECTION
   AWAITING_MEDICAL_BOARD
   PENDING_SCREENING
   PENDING_REVIEW
@@ -438,48 +491,52 @@ enum TintStatus {
 }
 
 model TintPermit {
-  id                  String         @id @default(uuid())
-  applicationNumber   String         @unique
+  id                 String         @id @default(uuid())
+  applicationNumber  String         @unique
   /// Generated at issuance, e.g. ኢ.መ-2019-000123.
-  permitNumber        String?        @unique
-  type                TintPermitType
-  status              TintStatus
-  vehicle             Vehicle        @relation(fields: [vehicleId], references: [id])
-  vehicleId           String
-  holder              Driver         @relation("PermitHolder", fields: [holderId], references: [id])
-  holderId            String
-  applicantOrgId      String?
-  submittedById       String?
-  region              String
-  justification       String
+  permitNumber       String?        @unique
+  type               TintPermitType
+  status             TintStatus
+  /// Status for which the overdue alert was last sent (one alert per step).
+  overdueNotifiedFor TintStatus?
+  /// Screener's correction request when status is RETURNED_FOR_CORRECTION.
+  correctionNote     String?
+  vehicle            Vehicle        @relation(fields: [vehicleId], references: [id])
+  vehicleId          String
+  holder             Driver         @relation("PermitHolder", fields: [holderId], references: [id])
+  holderId           String
+  applicantOrgId     String?
+  submittedById      String?
+  region             String
+  justification      String
   /// For appointee / security / medical permits: the date the ground ends.
-  groundEndsAt        DateTime?
-  statusChangedAt     DateTime       @default(now())
-  dueAt               DateTime?
+  groundEndsAt       DateTime?
+  statusChangedAt    DateTime       @default(now())
+  dueAt              DateTime?
 
-  screenedById        String?
-  screeningNote       String?
-  recommendedById     String?
-  recommendation      String?
-  decidedById         String?
-  decisionReason      String?
-  decisionSignature   String?
-  decidedAt           DateTime?
+  screenedById      String?
+  screeningNote     String?
+  recommendedById   String?
+  recommendation    String?
+  decidedById       String?
+  decisionReason    String?
+  decisionSignature String?
+  decidedAt         DateTime?
 
-  feeAmount           Decimal?       @db.Decimal(12, 2)
-  paymentRef          String?
-  paidAt              DateTime?
+  feeAmount  Decimal?  @db.Decimal(12, 2)
+  paymentRef String?
+  paidAt     DateTime?
 
-  issuedAt            DateTime?
-  expiresAt           DateTime?
-  terminatedReason    String?
+  issuedAt              DateTime?
+  expiresAt             DateTime?
+  terminatedReason      String?
   /// Signed police threat assessment (security permits) — encrypted, never shown to police officers.
   securityAssessmentEnc String?
   /// MoFA protocol request / appointment notice reference.
   institutionRequestRef String?
-  migratedFromPaper   Boolean        @default(false)
-  paperPermitRef      String?
-  createdAt           DateTime       @default(now())
+  migratedFromPaper     Boolean   @default(false)
+  paperPermitRef        String?
+  createdAt             DateTime  @default(now())
 
   drivers             TintPermitDriver[]
   documents           TintDocument[]
@@ -555,6 +612,8 @@ model TintViolation {
   sanctionStep  Int
   place         String
   notes         String?
+  /// Device-generated id so offline records sync exactly once.
+  clientRef     String?     @unique
   at            DateTime    @default(now())
 }
 
@@ -587,6 +646,8 @@ model PenaltyRecord {
   /// POLICE (recorded here), PENALTY_SYSTEM (pushed by the national system) or TINT (tint violation).
   source          String   @default("POLICE")
   tintViolationId String?
+  /// Device-generated id so offline records sync exactly once.
+  clientRef       String?  @unique
   at              DateTime @default(now())
 
   @@index([driverId, at])
@@ -683,33 +744,219 @@ model InternationalDrivingPermit {
 
 // ───────────────────────────── National question bank ─────────────────────────────
 
+enum QuestionStatus {
+  DRAFT
+  IN_REVIEW
+  APPROVED
+  RETIRED
+}
+
+/// Managed exam topic (W10.4): questions, blueprints and scorecards are grouped by topic.
+model QuestionTopic {
+  /// e.g. ROAD_SIGNS, TRAFFIC_RULES, SAFETY_MECHANICS, FIRST_AID.
+  code        String     @id
+  /// Prefix of human question codes: Q-<prefix>-001.
+  codePrefix  String     @unique
+  /// { en, am, om, aa, so, ti }
+  name        Json
+  description Json?
+  icon        String?
+  color       String?
+  order       Int        @default(0)
+  active      Boolean    @default(true)
+  createdAt   DateTime   @default(now())
+  updatedAt   DateTime   @default(now()) @updatedAt
+  questions   Question[]
+}
+
+enum QuestionOptionLayout {
+  LIST
+  GRID
+}
+
 model Question {
-  id           String   @id @default(uuid())
+  id            String               @id @default(uuid())
+  /// Human reference, e.g. Q-SIGNS-001.
+  code          String?              @unique
   /// Null = applies to every category.
-  category     String?
-  text         String
-  textAm       String?
-  options      String[]
-  correctIndex Int
-  active       Boolean  @default(true)
-  createdAt    DateTime @default(now())
+  category      String?
+  topic         String               @default("GENERAL")
+  topicRef      QuestionTopic        @relation(fields: [topic], references: [code], onUpdate: Cascade)
+  text          String
+  textAm        String?
+  options       String[]
+  /// Image per option ("" = none), same order as options; image-only options may have empty text.
+  optionImages  String[]             @default([])
+  optionLayout  QuestionOptionLayout @default(LIST)
+  /// English explanation shown on the scorecard after the test (never during it).
+  explanation   String?
+  points        Int                  @default(1)
+  /// Translations: { om|aa|so|ti|am: { text, options[], explanation? } } — all six languages before approval.
+  translations  Json?
+  imageUrl      String?
+  legalSource   String?
+  correctIndex  Int
+  status        QuestionStatus       @default(DRAFT)
+  /// Live in the pool (status APPROVED and not retired).
+  active        Boolean              @default(true)
+  authorId      String?
+  reviewerId    String?
+  reviewedAt    DateTime?
+  reviewNote    String?
+  retiredReason String?
+  /// Item statistics for spotting leaked or faulty questions.
+  timesShown    Int                  @default(0)
+  timesCorrect  Int                  @default(0)
+  createdAt     DateTime             @default(now())
+  updatedAt     DateTime             @default(now()) @updatedAt
+
+  @@index([topic, status])
+}
+
+/// Fixed test blueprint per category: topic quotas (count and share) (W10.4).
+model TestBlueprint {
+  category    String   @id
+  /// [{ topic, count, percentage }]
+  topics      Json
+  timeMinutes Int      @default(45)
+  passMark    Int      @default(80)
+  updatedById String?
+  updatedAt   DateTime @updatedAt
+}
+
+enum TestSessionStatus {
+  SCHEDULED
+  OPEN
+  CLOSED
+  CANCELLED
+}
+
+/// A written or practical test sitting at a test centre (DL3).
+model TestSession {
+  id               String            @id @default(uuid())
+  testCentreId     String
+  type             TestType
+  category         String?
+  startsAt         DateTime
+  durationMinutes  Int               @default(60)
+  seats            Int
+  language         String            @default("en")
+  room             String?
+  status           TestSessionStatus @default(SCHEDULED)
+  /// Written tests: in-browser camera proctoring required (no video leaves the kiosk).
+  cameraProctoring Boolean           @default(true)
+  /// Written tests: proctoring violations after which the test is submitted automatically.
+  maxViolations    Int               @default(5)
+  createdById      String
+  createdAt        DateTime          @default(now())
+  bookings         TestBooking[]
+
+  @@index([testCentreId, startsAt])
+}
+
+enum TestBookingStatus {
+  BOOKED
+  CHECKED_IN
+  COMPLETED
+  NO_SHOW
+  CANCELLED
+}
+
+model TestBooking {
+  id               String            @id @default(uuid())
+  session          TestSession       @relation(fields: [sessionId], references: [id])
+  sessionId        String
+  driverId         String
+  category         String
+  status           TestBookingStatus @default(BOOKED)
+  bookedById       String
+  checkedInAt      DateTime?
+  checkedInById    String?
+  /// Practical tests: examiner assigned by the test centre manager.
+  examinerId       String?
+  writtenSessionId String?
+  testResultId     String?
+  createdAt        DateTime          @default(now())
+
+  @@unique([sessionId, driverId])
 }
 
 /// Computer-based written test drawn from the national question bank (§5.4.2).
 model WrittenTestSession {
-  id           String    @id @default(uuid())
-  driver       Driver    @relation(fields: [driverId], references: [id])
-  driverId     String
-  category     String
-  questionIds  String[]
-  answers      Int[]
-  score        Int?
-  passed       Boolean?
-  examinerId   String
-  testCentre   String?
-  startedAt    DateTime  @default(now())
-  submittedAt  DateTime?
-  testResultId String?
+  id              String                 @id @default(uuid())
+  driver          Driver                 @relation(fields: [driverId], references: [id])
+  driverId        String
+  category        String
+  questionIds     String[]
+  answers         Int[]
+  score           Int?
+  passed          Boolean?
+  examinerId      String
+  testCentre      String?
+  startedAt       DateTime               @default(now())
+  submittedAt     DateTime?
+  testResultId    String?
+  status          WrittenTestStatus      @default(IN_PROGRESS)
+  language        String                 @default("en")
+  durationMinutes Int                    @default(45)
+  /// Server-side deadline (startedAt + blueprint time).
+  expiresAt       DateTime
+  passMark        Int                    @default(80)
+  cameraRequired  Boolean                @default(false)
+  maxViolations   Int                    @default(5)
+  violationCount  Int                    @default(0)
+  /// { [topic]: { total, correct } } frozen at grading.
+  topicBreakdown  Json?
+  endReason       String?
+  answerRows      WrittenTestAnswer[]
+  violations      WrittenTestViolation[]
+
+  @@index([status, expiresAt])
+}
+
+enum WrittenTestStatus {
+  IN_PROGRESS
+  SUBMITTED
+  TIMED_OUT
+  /// Submitted automatically at the proctoring violation limit.
+  TERMINATED
+  /// Abandoned before autosave existed; never graded.
+  VOID
+}
+
+/// Autosaved answer of a CBT question (original option index, never the displayed position).
+model WrittenTestAnswer {
+  id         String             @id @default(uuid())
+  session    WrittenTestSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  sessionId  String
+  questionId String
+  selected   Int?
+  flagged    Boolean            @default(false)
+  answeredAt DateTime           @default(now()) @updatedAt
+
+  @@unique([sessionId, questionId])
+}
+
+enum ProctorViolationType {
+  FULLSCREEN_EXIT
+  TAB_HIDDEN
+  WINDOW_BLUR
+  PHONE_DETECTED
+  FACE_ABSENT
+  MULTIPLE_PEOPLE
+  CAMERA_OFF
+  SCREENSHOT_KEY
+}
+
+model WrittenTestViolation {
+  id         String               @id @default(uuid())
+  session    WrittenTestSession   @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  sessionId  String
+  type       ProctorViolationType
+  detail     String?
+  occurredAt DateTime             @default(now())
+
+  @@index([sessionId])
 }
 
 // ───────────────────────────── Integration, standardization, notifications ─────────────────────────────
@@ -743,12 +990,151 @@ model CategoryMapping {
 
 /// Outbox of every SMS and e-mail sent by the platform.
 model Notification {
-  id         String   @id @default(uuid())
-  channel    String
-  recipient  String
-  message    String
-  status     String   @default("SENT")
-  entity     String?
-  entityId   String?
-  at         DateTime @default(now())
+  id        String   @id @default(uuid())
+  channel   String
+  recipient String
+  message   String
+  status    String   @default("SENT")
+  entity    String?
+  entityId  String?
+  at        DateTime @default(now())
+}
+
+// ───────────────────────────── Licence application pipeline (W6.5–W6.7) ─────────────────────────────
+
+enum ApplicationType {
+  NEW_CATEGORY
+  RENEWAL
+  REPLACEMENT
+  LEGACY_CONVERSION
+  FOREIGN_CONVERSION
+}
+
+enum ApplicationStatus {
+  APPLIED
+  ELIGIBLE
+  APPROVED
+  PRINTED
+  COLLECTED
+  REJECTED
+  CANCELLED
+}
+
+/// Opened by L1 (or the applicant online), approved by a different person (L2), printed and handed over by L3.
+model LicenceApplication {
+  id                 String            @id @default(uuid())
+  applicationNumber  String            @unique
+  driverId           String
+  type               ApplicationType
+  status             ApplicationStatus @default(APPLIED)
+  categories         String[]
+  trailerEndorsement Boolean           @default(false)
+  codes              String[]
+  region             String?
+  /// Latest eligibility check: { eligible, reasons[] }.
+  eligibility        Json?
+  replaceReason      String?
+  legacyLicenceId    String?
+  foreignLicenceId   String?
+  feeAmount          Int               @default(0)
+  paymentRef         String?
+  paidAt             DateTime?
+  openedById         String
+  approvedById       String?
+  approvedAt         DateTime?
+  rejectedReason     String?
+  licenceId          String?
+  cardVersion        Int?
+  printedById        String?
+  printedAt          DateTime?
+  cardSerial         String?
+  collectedAt        DateTime?
+  handedOverById     String?
+  handoverNote       String?
+  createdAt          DateTime          @default(now())
+  updatedAt          DateTime          @updatedAt
+
+  @@index([status, region])
+  @@index([driverId])
+}
+
+/// Fee schedule (SH4), maintained as master data.
+model FeeSchedule {
+  code        String   @id
+  description String
+  amount      Int
+  active      Boolean  @default(true)
+  updatedAt   DateTime @updatedAt
+}
+
+// ───────────────────────────── Master data change control (W10.3) ─────────────────────────────
+
+enum ChangeStatus {
+  PENDING
+  APPROVED
+  REJECTED
+  APPLIED
+}
+
+/// A proposed master-data change: a second person approves it with an effective date.
+model MasterDataChange {
+  id            String       @id @default(uuid())
+  /// CATEGORY_RULE | LICENCE_CODE | FEE
+  entity        String
+  key           String
+  payload       Json
+  previous      Json?
+  reason        String
+  effectiveFrom DateTime
+  status        ChangeStatus @default(PENDING)
+  proposedById  String
+  decidedById   String?
+  decidedAt     DateTime?
+  decisionNote  String?
+  appliedAt     DateTime?
+  createdAt     DateTime     @default(now())
+}
+
+/// Every version of a category rule, so past records are judged by the rule in force at the time.
+model CategoryRuleVersion {
+  id        String    @id @default(uuid())
+  category  String
+  data      Json
+  validFrom DateTime
+  validTo   DateTime?
+  changeId  String?
+
+  @@index([category, validFrom])
+}
+
+// ───────────────────────────── Appointments, meters ─────────────────────────────
+
+/// Bookable appointment slots at an authority (legacy conversion, W7.2).
+model AppointmentSlot {
+  id             String   @id @default(uuid())
+  organizationId String
+  purpose        String   @default("LEGACY_CONVERSION")
+  startsAt       DateTime
+  capacity       Int
+  booked         Int      @default(0)
+  /// Schedule year this slot serves (1–3); year 1 is for professional and expired licences.
+  scheduleYear   Int?
+  createdAt      DateTime @default(now())
+
+  @@index([organizationId, startsAt])
+}
+
+/// VLT meters of installers and inspection stations with their annual calibration (W10.2).
+model VltMeter {
+  id                    String   @id @default(uuid())
+  serialNumber          String   @unique
+  organizationId        String
+  model                 String?
+  calibratedAt          DateTime
+  calibrationValidUntil DateTime
+  /// National Metrology Institute certificate number.
+  certificateRef        String
+  active                Boolean  @default(true)
+  createdAt             DateTime @default(now())
+  updatedAt             DateTime @updatedAt
 }

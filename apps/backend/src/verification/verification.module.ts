@@ -13,7 +13,7 @@ class VerifyTokenDto {
   @IsString() token!: string;
 }
 
-const OFFICER_ROLES: Role[] = [Role.TRAFFIC_POLICE, Role.MOL_ADMIN, Role.MOL_REVIEWER, Role.LICENSING_OFFICER, Role.INSPECTION_STATION];
+const OFFICER_ROLES: Role[] = [Role.TRAFFIC_POLICE, Role.POLICE_SUPERVISOR, Role.MOL_ADMIN, Role.MOL_REVIEWER, Role.LICENSING_OFFICER, Role.INSPECTION_STATION];
 
 /**
  * Verification shows each user only what the law allows (§5.9): the public sees validity;

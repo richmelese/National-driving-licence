@@ -9,15 +9,32 @@ export interface SessionUser {
   fullName: string;
   email: string;
   role: Role;
+  /** All roles held (primary first). */
+  roles?: Role[];
   region?: string | null;
+  driverId?: string | null;
+  organization?: { id: string; name: string; type: string } | null;
 }
+
+type LoginResult = { otpRequired?: false } | { otpRequired: true; sentTo: string };
 
 const AuthContext = createContext<{
   user: SessionUser | null;
   loading: boolean;
-  login: (email: string, password: string) => Promise<void>;
+  /** Password step; staff may then need a one-time code (verifyOtp). */
+  login: (email: string, password: string) => Promise<LoginResult>;
+  verifyOtp: (code: string) => Promise<void>;
+  /** Traffic police app: officer ID + PIN. */
+  officerLogin: (officerId: string, pin: string) => Promise<void>;
   logout: () => void;
-}>({ user: null, loading: true, login: async () => undefined, logout: () => undefined });
+}>({
+  user: null,
+  loading: true,
+  login: async () => ({}),
+  verifyOtp: async () => undefined,
+  officerLogin: async () => undefined,
+  logout: () => undefined,
+});
 
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<SessionUser | null>(null);
@@ -34,8 +51,32 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       .finally(() => setLoading(false));
   }, []);
 
-  const login = useCallback(async (email: string, password: string) => {
-    const res = await api<{ accessToken: string; user: SessionUser }>('/auth/login', { body: { email, password } });
+  const [challenge, setChallenge] = useState<string | null>(null);
+
+  const login = useCallback(async (email: string, password: string): Promise<LoginResult> => {
+    const res = await api<{ accessToken?: string; user?: SessionUser; otpRequired?: boolean; challenge?: string; sentTo?: string }>('/auth/login', { body: { email, password } });
+    if (res.otpRequired && res.challenge) {
+      setChallenge(res.challenge);
+      return { otpRequired: true, sentTo: res.sentTo ?? '' };
+    }
+    setToken(res.accessToken!);
+    setUser(res.user!);
+    return {};
+  }, []);
+
+  const verifyOtp = useCallback(
+    async (code: string) => {
+      if (!challenge) throw new Error('Enter your password first');
+      const res = await api<{ accessToken: string; user: SessionUser }>('/auth/verify-otp', { body: { challenge, code } });
+      setChallenge(null);
+      setToken(res.accessToken);
+      setUser(res.user);
+    },
+    [challenge],
+  );
+
+  const officerLogin = useCallback(async (officerId: string, pin: string) => {
+    const res = await api<{ accessToken: string; user: SessionUser }>('/auth/officer-login', { body: { officerId, pin } });
     setToken(res.accessToken);
     setUser(res.user);
   }, []);
@@ -45,11 +86,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setUser(null);
   }, []);
 
-  return <AuthContext.Provider value={{ user, loading, login, logout }}>{children}</AuthContext.Provider>;
+  return <AuthContext.Provider value={{ user, loading, login, verifyOtp, officerLogin, logout }}>{children}</AuthContext.Provider>;
 }
 
 export const useAuth = () => useContext(AuthContext);
 
+/** True when the user holds any of the roles (one person may hold several; MOL_ADMIN holds all). */
 export function hasRole(user: SessionUser | null, ...roles: Role[]) {
-  return !!user && (user.role === 'MOL_ADMIN' || roles.includes(user.role));
+  if (!user) return false;
+  const held = user.roles?.length ? user.roles : [user.role];
+  return held.includes('MOL_ADMIN') || roles.some((r) => held.includes(r));
 }

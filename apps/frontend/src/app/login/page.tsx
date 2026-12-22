@@ -2,6 +2,7 @@
 
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
+import { useEffect, useState } from 'react';
 import { Icon, IconName, Logo } from '@/components/Icons';
 import { ErrorBox, formData, useAction } from '@/components/ui';
 import { useAuth } from '@/lib/auth';
@@ -14,11 +15,23 @@ const FEATURES: { icon: IconName; title: string; text: string }[] = [
   { icon: 'qr', title: 'Signed QR credentials', text: 'Instant roadside and public verification' },
 ];
 
+type Mode = 'staff' | 'otp' | 'officer';
+
 export default function LoginPage() {
-  const { login } = useAuth();
+  const { login, verifyOtp, officerLogin } = useAuth();
   const { t } = useI18n();
   const router = useRouter();
   const { busy, error, run } = useAction();
+  const [mode, setMode] = useState<Mode>('staff');
+  const [sentTo, setSentTo] = useState('');
+  const [expired, setExpired] = useState<string | null>(null);
+
+  // Reason the previous session ended (idle timeout, disabled account), set by lib/api.ts on 401.
+  useEffect(() => {
+    setExpired(new URLSearchParams(window.location.search).get('expired'));
+  }, []);
+
+  const done = () => router.replace(mode === 'officer' ? '/police' : '/dashboard');
 
   return (
     <div className="auth">
@@ -55,39 +68,136 @@ export default function LoginPage() {
 
       <section className="auth-form">
         <div className="box">
-          <h2>Welcome back</h2>
-          <p className="sub">{t('login')} to continue to your workspace.</p>
+          <h2>{mode === 'officer' ? 'Police app sign-in' : 'Welcome back'}</h2>
+          <p className="sub">{mode === 'officer' ? 'Traffic police: sign in with your officer ID and 6-digit PIN.' : `${t('login')} to continue to your workspace.`}</p>
+          {expired && (
+            <div className="alert" style={{ background: 'var(--warn-bg, #fff7e6)', border: '1px solid #f3d9a4' }}>
+              <Icon name="alert" size={17} /> {expired}
+            </div>
+          )}
           <ErrorBox error={error} />
-          <form
-            onSubmit={(e) => {
-              const f = formData(e);
-              void run(async () => {
-                await login(f.email, f.password);
-                router.replace('/dashboard');
-              });
-            }}
-          >
-            <div className="field">
-              <label htmlFor="email">{t('email')}</label>
-              <div className="input-icon">
-                <Icon name="mail" size={17} />
-                <input id="email" name="email" type="email" autoComplete="username" placeholder="name@mol.gov.et" required />
+
+          {mode === 'staff' && (
+            <form
+              onSubmit={(e) => {
+                const f = formData(e);
+                void run(async () => {
+                  const r = await login(f.email, f.password);
+                  if (r.otpRequired) {
+                    setSentTo(r.sentTo);
+                    setMode('otp');
+                    return;
+                  }
+                  done();
+                });
+              }}
+            >
+              <div className="field">
+                <label htmlFor="email">{t('email')}</label>
+                <div className="input-icon">
+                  <Icon name="mail" size={17} />
+                  <input id="email" name="email" type="email" autoComplete="username" placeholder="name@mol.gov.et" required />
+                </div>
               </div>
-            </div>
-            <div className="field">
-              <label htmlFor="password">{t('password')}</label>
-              <div className="input-icon">
-                <Icon name="lock" size={17} />
-                <input id="password" name="password" type="password" autoComplete="current-password" placeholder="••••••••" required />
+              <div className="field">
+                <label htmlFor="password">{t('password')}</label>
+                <div className="input-icon">
+                  <Icon name="lock" size={17} />
+                  <input id="password" name="password" type="password" autoComplete="current-password" placeholder="••••••••" required />
+                </div>
               </div>
-            </div>
-            <button className="btn-block" disabled={busy} style={{ marginTop: 8 }}>
-              {busy ? 'Signing in…' : t('login')}
-              {!busy && <Icon name="arrow" size={17} />}
-            </button>
-          </form>
+              <button className="btn-block" disabled={busy} style={{ marginTop: 8 }}>
+                {busy ? 'Signing in…' : t('login')}
+                {!busy && <Icon name="arrow" size={17} />}
+              </button>
+            </form>
+          )}
+
+          {mode === 'otp' && (
+            <form
+              onSubmit={(e) => {
+                const f = formData(e);
+                void run(async () => {
+                  await verifyOtp(f.code);
+                  done();
+                });
+              }}
+            >
+              <div className="alert ok">We sent a sign-in code to {sentTo}</div>
+              <div className="field">
+                <label htmlFor="code">Sign-in code</label>
+                <div className="input-icon">
+                  <Icon name="key" size={17} />
+                  <input id="code" name="code" inputMode="numeric" autoComplete="one-time-code" pattern="\d{6}" maxLength={6} placeholder="6-digit code" required autoFocus />
+                </div>
+              </div>
+              <button className="btn-block" disabled={busy} style={{ marginTop: 8 }}>
+                {busy ? 'Checking…' : 'Verify code'}
+                {!busy && <Icon name="arrow" size={17} />}
+              </button>
+              <button type="button" className="secondary btn-block" style={{ marginTop: 8 }} onClick={() => setMode('staff')}>
+                Back to password
+              </button>
+            </form>
+          )}
+
+          {mode === 'officer' && (
+            <form
+              onSubmit={(e) => {
+                const f = formData(e);
+                void run(async () => {
+                  await officerLogin(f.officerId, f.pin);
+                  done();
+                });
+              }}
+            >
+              <div className="field">
+                <label htmlFor="officerId">Officer ID</label>
+                <div className="input-icon">
+                  <Icon name="shield" size={17} />
+                  <input id="officerId" name="officerId" autoComplete="username" placeholder="AA-POL-0001" required />
+                </div>
+              </div>
+              <div className="field">
+                <label htmlFor="pin">PIN</label>
+                <div className="input-icon">
+                  <Icon name="lock" size={17} />
+                  <input id="pin" name="pin" type="password" inputMode="numeric" pattern="\d{6}" maxLength={6} autoComplete="current-password" placeholder="••••••" required />
+                </div>
+              </div>
+              <button className="btn-block" disabled={busy} style={{ marginTop: 8 }}>
+                {busy ? 'Signing in…' : 'Sign in to police app'}
+                {!busy && <Icon name="arrow" size={17} />}
+              </button>
+              <p className="muted" style={{ fontSize: 13 }}>First time? Sign in with your e-mail and password, then set your PIN on the Police page.</p>
+            </form>
+          )}
+
           <div className="divider">or</div>
-          <Link href="/verify" className="link-card">
+          {mode === 'officer' ? (
+            <button type="button" className="link-card" style={{ width: '100%' }} onClick={() => setMode('staff')}>
+              <div className="f-ico">
+                <Icon name="mail" size={18} />
+              </div>
+              <div className="grow">
+                Staff sign-in
+                <small>E-mail and password</small>
+              </div>
+              <Icon name="chevron" size={16} />
+            </button>
+          ) : (
+            <button type="button" className="link-card" style={{ width: '100%' }} onClick={() => setMode('officer')}>
+              <div className="f-ico">
+                <Icon name="shield" size={18} />
+              </div>
+              <div className="grow">
+                Police app sign-in
+                <small>Officer ID and PIN</small>
+              </div>
+              <Icon name="chevron" size={16} />
+            </button>
+          )}
+          <Link href="/verify" className="link-card" style={{ marginTop: 10 }}>
             <div className="f-ico">
               <Icon name="qr" size={18} />
             </div>

@@ -2,8 +2,10 @@
  * Development seed: organizations, one user per role, and sample vehicles.
  * All demo users share the password below — development only.
  */
+import { DEFAULT_FEES } from '@dms/shared';
 import { OrganizationType, PrismaClient, Role, VehicleUse } from '@prisma/client';
 import * as bcrypt from 'bcryptjs';
+import { seedExamContent } from './seed-exam';
 
 const prisma = new PrismaClient();
 const DEMO_PASSWORD = 'Password123!';
@@ -52,6 +54,22 @@ async function main() {
     ['protocol@mofa.gov.et', 'MoFA Protocol Officer', Role.MOFA_PROTOCOL, undefined, mofa.id],
     ['commission@police.gov.et', 'Police Commission Officer', Role.POLICE_COMMISSION, undefined, fedPolice.id],
     ['appointing@demo.et', 'Appointing Institution Officer', Role.APPOINTING_INSTITUTION, 'Addis Ababa', appointing.id],
+    // Portal specification roles (§3).
+    ['approver@aa.gov.et', 'Licensing Approver (AA)', Role.LICENSING_APPROVER, 'Addis Ababa', aaLicensing.id],
+    ['printer@aa.gov.et', 'Card Printing Operator (AA)', Role.CARD_PRINTER, 'Addis Ababa', aaLicensing.id],
+    ['legacy@aa.gov.et', 'Legacy Records Officer (AA)', Role.LEGACY_OFFICER, 'Addis Ababa', aaLicensing.id],
+    ['tcmanager@demo.et', 'Test Centre Manager', Role.TEST_CENTRE_MANAGER, 'Addis Ababa', testCentre.id],
+    ['invigilator@demo.et', 'Written Test Invigilator', Role.INVIGILATOR, 'Addis Ababa', testCentre.id],
+    ['regional@aa.gov.et', 'Regional Bureau Supervisor (AA)', Role.REGIONAL_SUPERVISOR, 'Addis Ababa', aaBureau.id],
+    ['supervisor@mol.gov.et', 'Ministry Licensing Supervisor', Role.LICENSING_SUPERVISOR, undefined, mol.id],
+    ['masterdata@mol.gov.et', 'Master Data Manager', Role.MASTER_DATA_MANAGER, undefined, mol.id],
+    ['masterdata2@mol.gov.et', 'Master Data Manager (second)', Role.MASTER_DATA_MANAGER, undefined, mol.id],
+    ['author@mol.gov.et', 'Question Author', Role.QUESTION_AUTHOR, undefined, mol.id],
+    ['qreviewer@mol.gov.et', 'Question Reviewer', Role.QUESTION_REVIEWER, undefined, mol.id],
+    ['auditor@mol.gov.et', 'Auditor', Role.AUDITOR, undefined, mol.id],
+    ['analyst@mol.gov.et', 'Analyst', Role.ANALYST, undefined, mol.id],
+    ['policesup@aa.gov.et', 'Traffic Police Supervisor', Role.POLICE_SUPERVISOR, 'Addis Ababa', police.id],
+    ['orgadmin@demo.et', 'Test Centre Administrator', Role.ORG_ADMIN, 'Addis Ababa', testCentre.id],
   ];
   const passwordHash = await bcrypt.hash(DEMO_PASSWORD, 10);
   for (const [email, fullName, role, region, organizationId] of users) {
@@ -60,8 +78,14 @@ async function main() {
   // The demo examiner holds a valid examiner licence (§5.4.2).
   const examinerExpiry = new Date();
   examinerExpiry.setFullYear(examinerExpiry.getFullYear() + 2);
-  await prisma.user.update({ where: { email: 'examiner@demo.et' }, data: { professionalLicenceNo: 'EXL-AA-0001', professionalLicenceExpiresAt: examinerExpiry } });
+  await prisma.user.update({ where: { email: 'examiner@demo.et' }, data: { professionalLicenceNo: 'EXL-AA-0001', professionalLicenceExpiresAt: examinerExpiry, examinerApprovedAt: new Date() } });
+  // Demo officer ID for the police app (PIN is set by the officer).
+  await prisma.user.update({ where: { email: 'police@aa.gov.et' }, data: { officerId: 'AA-POL-0001' } });
+  // Default fee schedule (amounts to be set by the Ministry).
+  await prisma.feeSchedule.createMany({ data: Object.entries(DEFAULT_FEES).map(([code, f]) => ({ code, ...f })), skipDuplicates: true });
 
+  // Exam topics and sample sign / picture questions (W10.4).
+  await seedExamContent(prisma);
   // Starter national question bank (replace with the official bank).
   if ((await prisma.question.count()) === 0) {
     const q: [string, string[], number, string | null][] = [
@@ -85,6 +109,27 @@ async function main() {
       ['Motorcycle riders must wear:', ['An approved helmet', 'A cap', 'Sunglasses only', 'Nothing in town'], 0, 'A1'],
     ];
     await prisma.question.createMany({ data: q.map(([text, options, correctIndex, category]) => ({ text, options, correctIndex, category })) });
+  }
+  // The starter questions (no author) are live; authored questions go through review (W10.4).
+  await prisma.question.updateMany({ where: { authorId: null, status: 'DRAFT' }, data: { status: 'APPROVED', active: true } });
+  // Sample test blueprint (W10.4): B2 draws 12 general questions, 45 minutes, pass mark 80%.
+  await prisma.testBlueprint.upsert({ where: { category: 'B2' }, update: {}, create: { category: 'B2', topics: [{ topic: 'GENERAL', count: 12 }], timeMinutes: 45, passMark: 80 } });
+  // Sample sessions at the demo test centre (DL3), created once.
+  const tcManager = await prisma.user.findUnique({ where: { email: 'tcmanager@demo.et' } });
+  if (tcManager && (await prisma.testSession.count({ where: { testCentreId: testCentre.id } })) === 0) {
+    const at = (days: number, hour: number) => {
+      const d = new Date();
+      d.setUTCDate(d.getUTCDate() + days);
+      d.setUTCHours(hour, 0, 0, 0);
+      return d;
+    };
+    await prisma.testSession.createMany({
+      data: [
+        { testCentreId: testCentre.id, type: 'WRITTEN', category: null, startsAt: at(1, 6), durationMinutes: 60, seats: 30, language: 'en', room: 'CBT-1', createdById: tcManager.id },
+        { testCentreId: testCentre.id, type: 'WRITTEN', category: null, startsAt: at(2, 6), durationMinutes: 60, seats: 30, language: 'am', room: 'CBT-1', createdById: tcManager.id },
+        { testCentreId: testCentre.id, type: 'PRACTICAL', category: 'B2', startsAt: at(3, 5), durationMinutes: 240, seats: 8, language: 'en', room: 'Yard A', createdById: tcManager.id },
+      ],
+    });
   }
 
   // Data standardization (§5.1): sample regional codes mapped to national categories.
@@ -124,6 +169,20 @@ async function main() {
   ];
   for (const v of vehicles) {
     await prisma.vehicle.upsert({ where: { plateNumber: v.plateNumber }, update: {}, create: { ...v, region: 'Addis Ababa', boloValidUntil: nextYear } });
+  }
+
+  // VLT meter register (W10.2): demo meters with a valid National Metrology Institute calibration.
+  const calibratedAt = new Date();
+  calibratedAt.setMonth(calibratedAt.getMonth() - 2);
+  const calibrationValidUntil = new Date(calibratedAt);
+  calibrationValidUntil.setMonth(calibrationValidUntil.getMonth() + 12);
+  const meters: [string, string, string][] = [
+    ['VLT-1', station.id, 'NMI-CAL-DEMO-0001'],
+    ['VLT-I1', installer.id, 'NMI-CAL-DEMO-0002'],
+    ['VLT-P1', police.id, 'NMI-CAL-DEMO-0003'],
+  ];
+  for (const [serialNumber, organizationId, certificateRef] of meters) {
+    await prisma.vltMeter.upsert({ where: { serialNumber }, update: {}, create: { serialNumber, organizationId, certificateRef, model: 'Demo VLT meter', calibratedAt, calibrationValidUntil } });
   }
 
   console.log(`Seeded ${users.length} users (password: ${DEMO_PASSWORD}) and ${vehicles.length} vehicles.`);

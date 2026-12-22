@@ -58,7 +58,8 @@ export class InstitutionsService {
 
   /** Licensing officers see their region; Ministry roles see the whole country. */
   private scope(actor: AuthUser) {
-    return actor.role === Role.LICENSING_OFFICER && actor.region ? { region: actor.region } : {};
+    const regional: Role[] = [Role.LICENSING_OFFICER, Role.LICENSING_APPROVER, Role.REGIONAL_SUPERVISOR];
+    return regional.includes(actor.role) && actor.region ? { region: actor.region } : {};
   }
 
   async list(actor: AuthUser, type?: OrganizationType) {
@@ -79,14 +80,14 @@ export class InstitutionsService {
   async get(id: string, actor: AuthUser) {
     const org = await this.prisma.organization.findUnique({ where: { id } });
     if (!org || !(ACCREDITED_TYPES as readonly string[]).includes(org.type)) throw new NotFoundException('Institution not found');
-    if (actor.role === Role.LICENSING_OFFICER && actor.region && org.region !== actor.region) throw new ForbiddenException('Institution is outside your region');
+    if (Object.keys(this.scope(actor)).length && org.region !== actor.region) throw new ForbiddenException('Institution is outside your region');
     const since = new Date(Date.now() - 365 * 864e5);
     const base = { ...org, accreditation: status(org.accreditedUntil, org.active) };
 
     if (org.type === OrganizationType.TEST_CENTRE) {
       const examiners = await this.prisma.user.findMany({
         where: { organizationId: id, role: Role.EXAMINER },
-        select: { id: true, fullName: true, email: true, active: true, professionalLicenceNo: true, professionalLicenceExpiresAt: true, lastLoginAt: true },
+        select: { id: true, fullName: true, email: true, active: true, professionalLicenceNo: true, professionalLicenceExpiresAt: true, lastLoginAt: true, examinerApprovedAt: true },
         orderBy: { fullName: 'asc' },
       });
       const ids = examiners.map((e) => e.id);
@@ -162,16 +163,46 @@ export class InstitutionsService {
     return updated;
   }
 
-  async examinerLicence(userId: string, dto: ExaminerLicenceDto) {
+  async examinerLicence(userId: string, dto: ExaminerLicenceDto, actor: AuthUser) {
     const user = await this.prisma.user.findUnique({ where: { id: userId }, include: { organization: true } });
     if (!user || user.role !== Role.EXAMINER) throw new NotFoundException('Examiner not found');
+    // A test centre's own administrator submits licences only for its examiners (W10.2).
+    if (actor.role === Role.ORG_ADMIN && user.organizationId !== actor.organizationId) throw new NotFoundException('Examiner not found in your organization');
     if (user.organization?.type !== OrganizationType.TEST_CENTRE) throw new BadRequestException('Examiners must belong to a test centre');
     const clash = await this.prisma.user.findFirst({ where: { professionalLicenceNo: dto.professionalLicenceNo, id: { not: userId } } });
     if (clash) throw new BadRequestException(`Examiner licence ${dto.professionalLicenceNo} is already registered to another examiner`);
+    const changed = dto.professionalLicenceNo !== user.professionalLicenceNo;
     return this.prisma.user.update({
       where: { id: userId },
-      data: { professionalLicenceNo: dto.professionalLicenceNo, professionalLicenceExpiresAt: new Date(dto.professionalLicenceExpiresAt), active: dto.active ?? undefined },
-      select: { id: true, fullName: true, professionalLicenceNo: true, professionalLicenceExpiresAt: true, active: true },
+      data: {
+        professionalLicenceNo: dto.professionalLicenceNo,
+        professionalLicenceExpiresAt: new Date(dto.professionalLicenceExpiresAt),
+        active: dto.active ?? undefined,
+        // A new licence number must be approved again.
+        ...(changed ? { examinerApprovedAt: null, examinerApprovedById: null } : {}),
+      },
+      select: { id: true, fullName: true, professionalLicenceNo: true, professionalLicenceExpiresAt: true, active: true, examinerApprovedAt: true },
+    });
+  }
+
+  /**
+   * M4 approves an examiner submitted by the test centre (W10.2). The examiner must hold a valid
+   * licence, belong to a test centre, and never have recorded training (independence from schools).
+   */
+  async approveExaminer(userId: string, actor: AuthUser) {
+    const user = await this.prisma.user.findUnique({ where: { id: userId }, include: { organization: true } });
+    if (!user || user.role !== Role.EXAMINER) throw new NotFoundException('Examiner not found');
+    if (user.organization?.type !== OrganizationType.TEST_CENTRE) throw new BadRequestException('Examiners must belong to a test centre');
+    if (!user.professionalLicenceNo || !user.professionalLicenceExpiresAt || user.professionalLicenceExpiresAt < new Date()) {
+      throw new BadRequestException('The examiner needs a valid professional licence before approval');
+    }
+    if (user.extraRoles.includes(Role.TRAINING_INSTITUTION)) throw new BadRequestException('The examiner is linked to a training institution');
+    const trained = await this.prisma.trainingRecord.count({ where: { institutionId: user.organizationId ?? '-' } });
+    if (trained) throw new BadRequestException('The examiner’s organization records training — examiners must be independent of training institutions');
+    return this.prisma.user.update({
+      where: { id: userId },
+      data: { examinerApprovedAt: new Date(), examinerApprovedById: actor.id },
+      select: { id: true, fullName: true, professionalLicenceNo: true, examinerApprovedAt: true },
     });
   }
 
@@ -198,46 +229,52 @@ export class InstitutionsService {
 export class InstitutionsController {
   constructor(private readonly institutions: InstitutionsService) {}
 
-  @Roles(Role.MOL_REVIEWER, Role.LICENSING_OFFICER, Role.LEAD_EXECUTIVE)
+  @Roles(Role.MOL_REVIEWER, Role.LICENSING_SUPERVISOR, Role.LICENSING_OFFICER, Role.LICENSING_APPROVER, Role.REGIONAL_SUPERVISOR, Role.LEAD_EXECUTIVE, Role.AUDITOR, Role.ANALYST)
   @Get()
   list(@CurrentUser() u: AuthUser, @Query('type') type?: OrganizationType) {
     return this.institutions.list(u, type);
   }
 
-  @Roles(Role.MOL_REVIEWER, Role.LICENSING_OFFICER, Role.LEAD_EXECUTIVE)
+  @Roles(Role.MOL_REVIEWER, Role.LICENSING_SUPERVISOR, Role.LICENSING_OFFICER, Role.LICENSING_APPROVER, Role.REGIONAL_SUPERVISOR, Role.LEAD_EXECUTIVE, Role.AUDITOR, Role.ANALYST)
   @Get('expiring')
   expiring(@CurrentUser() u: AuthUser) {
     return this.institutions.expiring(u);
   }
 
-  @Roles(Role.MOL_REVIEWER, Role.LICENSING_OFFICER, Role.LEAD_EXECUTIVE)
+  @Roles(Role.MOL_REVIEWER, Role.LICENSING_SUPERVISOR, Role.LICENSING_OFFICER, Role.LICENSING_APPROVER, Role.REGIONAL_SUPERVISOR, Role.LEAD_EXECUTIVE, Role.AUDITOR, Role.ANALYST)
   @Get(':id')
   get(@Param('id') id: string, @CurrentUser() u: AuthUser) {
     return this.institutions.get(id, u);
   }
 
-  @Roles(Role.MOL_REVIEWER)
+  @Roles(Role.MOL_REVIEWER, Role.LICENSING_SUPERVISOR)
   @Post()
   create(@Body() dto: CreateInstitutionDto) {
     return this.institutions.create(dto);
   }
 
-  @Roles(Role.MOL_REVIEWER)
+  @Roles(Role.MOL_REVIEWER, Role.LICENSING_SUPERVISOR)
   @Post(':id/accreditation')
   accredit(@Param('id') id: string, @Body() dto: AccreditDto) {
     return this.institutions.accredit(id, dto);
   }
 
-  @Roles(Role.MOL_REVIEWER)
+  @Roles(Role.MOL_REVIEWER, Role.LICENSING_SUPERVISOR)
   @Post(':id/status')
   suspend(@Param('id') id: string, @Body() dto: SuspendDto) {
     return this.institutions.suspend(id, dto);
   }
 
-  @Roles(Role.MOL_REVIEWER)
+  @Roles(Role.LICENSING_SUPERVISOR)
+  @Post('examiners/:userId/approve')
+  approveExaminer(@Param('userId') userId: string, @CurrentUser() u: AuthUser) {
+    return this.institutions.approveExaminer(userId, u);
+  }
+
+  @Roles(Role.MOL_REVIEWER, Role.LICENSING_SUPERVISOR, Role.ORG_ADMIN)
   @Patch('examiners/:userId')
-  examiner(@Param('userId') userId: string, @Body() dto: ExaminerLicenceDto) {
-    return this.institutions.examinerLicence(userId, dto);
+  examiner(@Param('userId') userId: string, @Body() dto: ExaminerLicenceDto, @CurrentUser() u: AuthUser) {
+    return this.institutions.examinerLicence(userId, dto, u);
   }
 }
 

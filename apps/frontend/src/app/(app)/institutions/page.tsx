@@ -4,7 +4,7 @@ import { REGIONS } from '@dms/shared';
 import Link from 'next/link';
 import { useState } from 'react';
 import { Icon, IconName } from '@/components/Icons';
-import { ErrorBox, Feedback, Field, formData, useAction, useApi } from '@/components/ui';
+import { Badge, ErrorBox, Feedback, Field, formData, useAction, useApi } from '@/components/ui';
 import { api, fmtDate } from '@/lib/api';
 import { hasRole, useAuth } from '@/lib/auth';
 
@@ -57,6 +57,7 @@ interface Examiner {
   professionalLicenceExpiresAt?: string | null;
   lastLoginAt?: string | null;
   licence: Accreditation;
+  examinerApprovedAt?: string | null;
   testsLast12Months: number;
   passRate: number | null;
 }
@@ -102,8 +103,9 @@ function Stat({ icon, label, value, note, tone = '' }: { icon: IconName; label: 
 
 export default function InstitutionsPage() {
   const { user } = useAuth();
-  const canView = hasRole(user, 'MOL_REVIEWER', 'LICENSING_OFFICER', 'LEAD_EXECUTIVE');
-  const canEdit = hasRole(user, 'MOL_REVIEWER');
+  const canView = hasRole(user, 'MOL_REVIEWER', 'LICENSING_OFFICER', 'LEAD_EXECUTIVE', 'LICENSING_SUPERVISOR', 'LICENSING_APPROVER', 'REGIONAL_SUPERVISOR', 'AUDITOR', 'ANALYST');
+  const canEdit = hasRole(user, 'MOL_REVIEWER', 'LICENSING_SUPERVISOR');
+  const canApprove = hasRole(user, 'LICENSING_SUPERVISOR');
   const isAdmin = user?.role === 'MOL_ADMIN';
 
   const [tab, setTab] = useState<InstitutionType>('TEST_CENTRE');
@@ -339,6 +341,7 @@ export default function InstitutionsPage() {
               key={d.id}
               d={d}
               canEdit={canEdit}
+              canApprove={canApprove}
               isAdmin={isAdmin}
               act={act}
               onChanged={reloadAll}
@@ -354,6 +357,7 @@ export default function InstitutionsPage() {
 function InstitutionDetailView({
   d,
   canEdit,
+  canApprove,
   isAdmin,
   act,
   onChanged,
@@ -361,6 +365,7 @@ function InstitutionDetailView({
 }: {
   d: InstitutionDetail;
   canEdit: boolean;
+  canApprove: boolean;
   isAdmin: boolean;
   act: ReturnType<typeof useAction>;
   onChanged: () => void;
@@ -440,7 +445,7 @@ function InstitutionDetailView({
               <table>
                 <thead>
                   <tr>
-                    <th>Examiner</th><th>Professional licence</th><th>Expires</th><th>Licence status</th>
+                    <th>Examiner</th><th>Professional licence</th><th>Expires</th><th>Licence status</th><th>Ministry approval</th>
                     <th>Tests (12 mo)</th><th>Pass rate</th><th>Last login</th>{canEdit && <th />}
                   </tr>
                 </thead>
@@ -450,6 +455,7 @@ function InstitutionDetailView({
                       key={e.id}
                       e={e}
                       canEdit={canEdit}
+                      canApprove={canApprove}
                       renewing={renewing === e.id}
                       onRenew={() => setRenewing(renewing === e.id ? null : e.id)}
                       act={act}
@@ -523,6 +529,7 @@ function InstitutionDetailView({
 function ExaminerRow({
   e,
   canEdit,
+  canApprove,
   renewing,
   onRenew,
   act,
@@ -530,6 +537,7 @@ function ExaminerRow({
 }: {
   e: Examiner;
   canEdit: boolean;
+  canApprove: boolean;
   renewing: boolean;
   onRenew: () => void;
   act: ReturnType<typeof useAction>;
@@ -545,6 +553,23 @@ function ExaminerRow({
         <td className="mono">{e.professionalLicenceNo ?? '—'}</td>
         <td>{fmtDate(e.professionalLicenceExpiresAt)}</td>
         <td><StatusBadge value={e.licence} /></td>
+        <td>
+          {e.examinerApprovedAt ? (
+            <><Badge value="APPROVED" /><div className="muted" style={{ fontSize: 12 }}>{fmtDate(e.examinerApprovedAt)}</div></>
+          ) : canApprove ? (
+            <button
+              disabled={act.busy}
+              onClick={() => {
+                if (confirm(`Approve ${e.fullName} as an independent examiner? They will be able to conduct and record tests.`))
+                  void act.run(async () => { const r = await api(`/institutions/examiners/${e.id}/approve`, { method: 'POST' }); onDone(); return r; }, `${e.fullName} approved as examiner`);
+              }}
+            >
+              Approve
+            </button>
+          ) : (
+            <span className="badge">awaiting approval</span>
+          )}
+        </td>
         <td>{e.testsLast12Months}</td>
         <td>{pct(e.passRate)}</td>
         <td>{fmtDate(e.lastLoginAt)}</td>
@@ -556,7 +581,7 @@ function ExaminerRow({
       </tr>
       {canEdit && renewing && (
         <tr>
-          <td colSpan={8}>
+          <td colSpan={9}>
             <form
               className="row"
               style={{ alignItems: 'flex-end' }}

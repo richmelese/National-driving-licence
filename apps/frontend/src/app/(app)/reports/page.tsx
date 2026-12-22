@@ -577,14 +577,54 @@ function AlertsSection() {
 // ─────────── Page ───────────
 
 const NATIONAL: Role[] = ['MOL_REVIEWER', 'LEAD_EXECUTIVE', 'MINISTER'];
+const REGIONAL: Role[] = ['LICENSING_OFFICER', 'LICENSING_APPROVER', 'REGIONAL_SCREENER', 'REGIONAL_SUPERVISOR'];
+
+/** M7: read-only audit trail, filterable by record. */
+function AuditSection() {
+  const [entity, setEntity] = useState('');
+  const [entityId, setEntityId] = useState('');
+  const q = new URLSearchParams({ take: '200', ...(entity ? { entity } : {}), ...(entityId ? { entityId } : {}) });
+  const audit = useApi<any[]>(`/admin/audit?${q}`);
+  return (
+    <div className="card">
+      <div className="card-head">
+        <h2>Audit trail</h2>
+        <button
+          className="secondary"
+          onClick={() => downloadCsv('audit-trail', ['When', 'Role', 'Actor', 'Action', 'Entity', 'Record'], (audit.data ?? []).map((a) => [a.at, a.role, a.actorId, a.action, a.entity, a.entityId]))}
+        >
+          Export CSV
+        </button>
+      </div>
+      <div className="row">
+        <input placeholder="Entity (e.g. Licence, TintPermit)" value={entity} onChange={(e) => setEntity(e.target.value)} />
+        <input placeholder="Record id" value={entityId} onChange={(e) => setEntityId(e.target.value)} />
+      </div>
+      <ErrorBox error={audit.error} />
+      {audit.data?.length === 0 && <div className="empty">No audit entries match.</div>}
+      {!!audit.data?.length && (
+        <table>
+          <thead><tr><th>When</th><th>Role</th><th>Action</th><th>Entity</th></tr></thead>
+          <tbody>
+            {audit.data.map((a) => (
+              <tr key={a.id}><td>{new Date(a.at).toLocaleString()}</td><td>{a.role ?? 'public'}</td><td className="mono">{a.action}</td><td>{a.entity} <span className="mono muted">{a.entityId}</span></td></tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+      <p className="muted">Read-only. Entries cannot be edited or deleted by any role.</p>
+    </div>
+  );
+}
 
 const TABS: { key: string; label: string; icon: IconName; roles: Role[]; render: () => ReactNode }[] = [
-  { key: 'activity', label: 'Licensing activity', icon: 'card', roles: [...NATIONAL, 'LICENSING_OFFICER', 'REGIONAL_SCREENER'], render: () => <ActivitySection /> },
+  { key: 'activity', label: 'Licensing activity', icon: 'card', roles: [...NATIONAL, ...REGIONAL, 'LICENSING_SUPERVISOR', 'ANALYST', 'AUDITOR'], render: () => <ActivitySection /> },
   { key: 'legacy', label: 'Legacy conversion', icon: 'history', roles: ['MOL_REVIEWER', 'LICENSING_OFFICER'], render: () => <LegacySection /> },
-  { key: 'tint', label: 'Tint six-monthly', icon: 'sun', roles: NATIONAL, render: () => <TintSection /> },
-  { key: 'special', label: 'Special cases', icon: 'shield', roles: NATIONAL, render: () => <SpecialSection /> },
-  { key: 'quality', label: 'Data quality', icon: 'check', roles: ['MOL_REVIEWER'], render: () => <DataQualitySection /> },
-  { key: 'alerts', label: 'Alerts', icon: 'alert', roles: NATIONAL, render: () => <AlertsSection /> },
+  { key: 'tint', label: 'Tint six-monthly', icon: 'sun', roles: [...NATIONAL, 'ANALYST', 'AUDITOR'], render: () => <TintSection /> },
+  { key: 'special', label: 'Special cases', icon: 'shield', roles: [...NATIONAL, 'ANALYST', 'AUDITOR'], render: () => <SpecialSection /> },
+  { key: 'quality', label: 'Data quality', icon: 'check', roles: ['MOL_REVIEWER', 'LICENSING_SUPERVISOR', 'ANALYST'], render: () => <DataQualitySection /> },
+  { key: 'alerts', label: 'Alerts', icon: 'alert', roles: [...NATIONAL, 'ANALYST', 'AUDITOR'], render: () => <AlertsSection /> },
+  { key: 'audit', label: 'Audit trail', icon: 'history', roles: ['AUDITOR'], render: () => <AuditSection /> },
 ];
 
 export default function ReportsPage() {
@@ -599,7 +639,7 @@ export default function ReportsPage() {
         <div>
           <h1>National reports</h1>
           <p className="sub">
-            {user?.role === 'LICENSING_OFFICER' || user?.role === 'REGIONAL_SCREENER' ? `Regional view${user.region ? ` · ${user.region}` : ''}` : 'National view'} · generated {new Date().toLocaleDateString()}
+            {user && (REGIONAL as string[]).includes(user.role) ? `Regional view${user.region ? ` · ${user.region}` : ''}` : 'National view'} · generated {new Date().toLocaleDateString()}
           </p>
         </div>
         <button className="secondary" onClick={() => window.print()}>

@@ -2,6 +2,7 @@
 
 import { CATEGORY_DEFINITIONS, EDUCATION_LABELS, EDUCATION_LEVELS, EducationLevel, LICENCE_CATEGORIES, LicenceCategory, REGIONS } from '@dms/shared';
 import Link from 'next/link';
+import { useRouter } from 'next/navigation';
 import { use, useState } from 'react';
 import { TrainingStatusBar } from '@/components/TrainingStatus';
 import { Badge, ErrorBox, Feedback, Field, formData, useAction, useApi } from '@/components/ui';
@@ -26,7 +27,10 @@ const eduLabel = (e?: string | null) => (e ? EDUCATION_LABELS[e as EducationLeve
 export default function DriverDetail({ params }: { params: Promise<{ id: string }> }) {
   const { id } = use(params);
   const { user } = useAuth();
+  const router = useRouter();
   const { data: d, error, reload } = useApi<any>(`/drivers/${id}`);
+  const canSeeApps = hasRole(user, 'LICENSING_OFFICER', 'LICENSING_APPROVER', 'CARD_PRINTER', 'LEGACY_OFFICER', 'REGIONAL_SUPERVISOR', 'LICENSING_SUPERVISOR', 'MOL_REVIEWER');
+  const apps = useApi<any[]>(canSeeApps ? `/applications?driverId=${id}` : null);
   const act = useAction();
   const [dupQuery, setDupQuery] = useState('');
   const { data: dupResults } = useApi<any[]>(dupQuery ? `/drivers?q=${encodeURIComponent(dupQuery)}` : null);
@@ -50,7 +54,9 @@ export default function DriverDetail({ params }: { params: Promise<{ id: string 
       <h1>{d.fullName}</h1>
       <p className="sub">
         NDIN <strong className="mono">{d.ndin}</strong> · {d.fullNameAm} · born {fmtDate(d.dateOfBirth)} · {d.sex} ·{' '}
-        {d.faydaLast4 ? `Fayda ••••${d.faydaLast4}` : d.identityVerification} · education: {eduLabel(d.educationLevel)}
+        {d.faydaLast4 ? `Fayda ••••${d.faydaLast4}` : d.identityVerification}
+        {d.faydaKycAt && <span className="badge ok" style={{ marginLeft: 6 }}>Fayda eKYC {fmtDate(d.faydaKycAt)}</span>} · phone {d.phone ?? '—'}
+        {d.alternatePhone && <> · alt. {d.alternatePhone}</>} · education: {eduLabel(d.educationLevel)}
       </p>
       <Feedback error={act.error} message={act.message} />
       {d.mergedIntoId && (
@@ -204,20 +210,53 @@ export default function DriverDetail({ params }: { params: Promise<{ id: string 
           </div>
         )}
 
-        {hasRole(user, 'LICENSING_OFFICER') && (
+        {hasRole(user, 'LICENSING_OFFICER') && !d.mergedIntoId && (
           <div className="card">
-            <h2>Issue a category</h2>
-            <p className="muted">Checks identity, age, education, prerequisites and driving experience, complete training hours, both tests and medical fitness.</p>
-            <form onSubmit={(e) => { const f = formData(e); void post('/licences/issue', { driverId: d.id, category: f.category as LicenceCategory, trailerEndorsement: f.trailer === 'on', codes: f.codes ? f.codes.split(',').map((s) => s.trim()) : undefined }, 'Category issued'); }}>
+            <h2>Apply for a category</h2>
+            <p className="muted">
+              Opens a licence application. The system checks identity, age, education, prerequisites and experience, training hours, both tests and medical fitness; a licensing approver (L2) then approves it and the card is printed (L3).
+            </p>
+            <form
+              onSubmit={(e) => {
+                const f = formData(e);
+                void act.run(async () => {
+                  const app = await api<any>('/applications', { body: { driverId: d.id, type: 'NEW_CATEGORY', categories: [f.category as LicenceCategory], trailerEndorsement: f.trailer === 'on', codes: f.codes ? f.codes.split(',').map((s) => s.trim()).filter(Boolean) : undefined } });
+                  router.push(`/applications/${app.id}`);
+                  return app;
+                }, 'Application opened');
+              }}
+            >
               <Field label="Category"><CategorySelect /></Field>
               <div className="row">
                 <Field label="Additional codes (e.g. 78, 95, T)"><input name="codes" /></Field>
                 <label style={{ display: 'flex', gap: 6, alignItems: 'center', fontWeight: 400 }}><input type="checkbox" name="trailer" style={{ width: 'auto' }} /> Trailer endorsement (E)</label>
               </div>
-              <button disabled={act.busy}>Issue</button>
+              <button disabled={act.busy}>Open application</button>
             </form>
           </div>
         )}
+      </div>
+
+      {apps.data && apps.data.length > 0 && (
+        <div className="card">
+          <h2>Licence applications</h2>
+          <table>
+            <thead><tr><th>Application</th><th>Type</th><th>Categories</th><th>Opened</th><th>Status</th></tr></thead>
+            <tbody>
+              {apps.data.map((a) => (
+                <tr key={a.id}>
+                  <td className="mono"><Link href={`/applications/${a.id}`}>{a.applicationNumber}</Link></td>
+                  <td>{a.type.replaceAll('_', ' ').toLowerCase()}</td>
+                  <td>{a.categories.join(', ') || '—'}</td>
+                  <td>{fmtDate(a.createdAt)}</td>
+                  <td><Badge value={a.status} /></td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+      <div>
       </div>
 
       {!d.mergedIntoId && hasRole(user, 'LICENSING_OFFICER', 'REGIONAL_SCREENER') && (
@@ -233,6 +272,7 @@ export default function DriverDetail({ params }: { params: Promise<{ id: string 
               <div className="row">
                 <Field label="Date of birth"><input name="dateOfBirth" type="date" defaultValue={fmtDate(d.dateOfBirth)} /></Field>
                 <Field label="Phone"><input name="phone" defaultValue={d.phone ?? ''} /></Field>
+                <Field label="Alternative phone"><input name="alternatePhone" type="tel" defaultValue={d.alternatePhone ?? ''} /></Field>
               </div>
               <div className="row">
                 <Field label="Region">

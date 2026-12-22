@@ -36,10 +36,23 @@ export const COMPLAINT_LEVELS = ['LICENSING_AUTHORITY', 'REGIONAL_BUREAU', 'MINI
 export type ComplaintLevel = (typeof COMPLAINT_LEVELS)[number];
 /** ASSUMPTION: working days to decide at each level. */
 export const COMPLAINT_SLA_WORKING_DAYS: Record<ComplaintLevel, number> = { LICENSING_AUTHORITY: 10, REGIONAL_BUREAU: 15, MINISTRY: 15 };
+/**
+ * Who decides at each level (portal specification W9.4):
+ * level 1 — licensing authority approver (L2) for licences, regional tint screener (T1) for tint;
+ * level 2 — regional bureau supervisor (L10);
+ * level 3 — Ministry: licensing supervisor (M4) for licences, Lead Executive or Minister (M2/M3) for tint.
+ */
+export function complaintHandlerRoles(level: ComplaintLevel, module: string): string[] {
+  const tint = module === 'TINT';
+  if (level === 'LICENSING_AUTHORITY') return tint ? ['REGIONAL_SCREENER'] : ['LICENSING_APPROVER'];
+  if (level === 'REGIONAL_BUREAU') return ['REGIONAL_SUPERVISOR'];
+  return tint ? ['LEAD_EXECUTIVE', 'MINISTER'] : ['LICENSING_SUPERVISOR'];
+}
+/** @deprecated use complaintHandlerRoles (kept for the licence path). */
 export const COMPLAINT_LEVEL_ROLE: Record<ComplaintLevel, string> = {
-  LICENSING_AUTHORITY: 'LICENSING_OFFICER',
-  REGIONAL_BUREAU: 'REGIONAL_SCREENER',
-  MINISTRY: 'MOL_REVIEWER',
+  LICENSING_AUTHORITY: 'LICENSING_APPROVER',
+  REGIONAL_BUREAU: 'REGIONAL_SUPERVISOR',
+  MINISTRY: 'LICENSING_SUPERVISOR',
 };
 
 // ─────────── Foreign licences and international driving permits (§4 Module 1) ───────────

@@ -15,6 +15,8 @@ export default function TintDetail({ params }: { params: Promise<{ id: string }>
   const [order, setOrder] = useState<any>(null);
   const [cert, setCert] = useState<any>(null);
   const [measure, setMeasure] = useState<any>(null);
+  const isMeasurer = hasRole(user, 'TINT_INSTALLER', 'INSPECTION_STATION');
+  const { data: meters } = useApi<any[]>(isMeasurer ? '/meters' : null);
 
   const post = (path: string, body: object, msg: string) =>
     act.run(async () => {
@@ -39,13 +41,22 @@ export default function TintDetail({ params }: { params: Promise<{ id: string }>
       </p>
       <Feedback error={act.error} message={act.message} />
 
+      {s === 'RETURNED_FOR_CORRECTION' && p.correctionNote && (
+        <div className="alert bad">
+          Returned for correction by the regional screener: {p.correctionNote}
+          {p.dueAt && `\nCorrect and resubmit by ${fmtDate(p.dueAt)}, otherwise the application lapses.`}
+        </div>
+      )}
+
       <div className="grid cols-2">
         <div className="card">
           <h2>Application</h2>
           <p><strong>Holder:</strong> {p.holder.fullName} · <span className="mono">{p.holder.ndin}</span></p>
           <p><strong>Justification:</strong> {p.justification}</p>
           {p.groundEndsAt && <p><strong>Ground ends:</strong> {fmtDate(p.groundEndsAt)}</p>}
-          {p.medicalConfirmation && <p><strong>Medical board:</strong> {p.medicalConfirmation.confirmed ? 'confirmed' : 'not confirmed'}</p>}
+          {p.medicalConfirmation && <p><strong>Medical board:</strong> {p.medicalConfirmation.confirmed ? 'confirmed' : 'not confirmed'}{p.hasMedicalFindings && <span className="muted"> · confidential findings on file</span>}</p>}
+          {p.hasSecurityAssessment && <p><strong>Police threat assessment:</strong> <span className="muted">on file (confidential)</span></p>}
+          {p.documents?.length > 0 && <p><strong>Documents:</strong> {p.documents.map((d: any) => `${d.kind} (${d.fileName})`).join(', ')}</p>}
           {p.screeningNote && <p><strong>Regional screening:</strong> {p.screeningNote}</p>}
           {p.recommendation && <p><strong>Recommendation:</strong> {p.recommendation}</p>}
           {p.decidedAt && <p><strong>Decision:</strong> {fmtDate(p.decidedAt)} {p.decisionReason} <span className="badge ok">signed</span></p>}
@@ -93,8 +104,55 @@ export default function TintDetail({ params }: { params: Promise<{ id: string }>
             <Field label="Note"><textarea name="note" required /></Field>
             <button disabled={act.busy}>Submit</button>
           </form>
+          <h3>Return for correction</h3>
+          <p className="muted">Send the application back to the submitter (notified by e-mail and SMS) to correct documents or fields. Screening restarts when it is resubmitted.</p>
+          <form onSubmit={(e) => { const f = formData(e); void post(`/tint/permits/${p.id}/return`, { note: f.note }, 'Returned to the submitter for correction'); }}>
+            <Field label="What must be corrected"><textarea name="note" required minLength={5} /></Field>
+            <button className="secondary" disabled={act.busy}>Return for correction</button>
+          </form>
         </div>
       )}
+
+      {s === 'RETURNED_FOR_CORRECTION' && hasRole(user, 'APPLICANT', 'REGIONAL_SCREENER', 'MOFA_PROTOCOL', 'POLICE_COMMISSION', 'APPOINTING_INSTITUTION') && (
+        <div className="card">
+          <h2>Correct and resubmit</h2>
+          <form
+            onSubmit={(e) => {
+              const f = formData(e);
+              void act.run(async () => {
+                if (f.docKind && f.docFile) await api(`/tint/permits/${p.id}/documents`, { body: { kind: f.docKind, fileName: f.docFile, storageRef: f.docRef ?? `uploads/${p.id}/${f.docFile}` } });
+                await api(`/tint/permits/${p.id}/resubmit`, {
+                  body: {
+                    note: f.note,
+                    justification: f.justification,
+                    institutionRequestRef: f.institutionRequestRef,
+                    groundEndsAt: f.groundEndsAt,
+                    authorizedLicenceNumbers: f.authorizedLicenceNumbers ? f.authorizedLicenceNumbers.split(',').map((x) => x.trim()).filter(Boolean) : undefined,
+                  },
+                });
+                reload();
+              }, 'Resubmitted for regional screening');
+            }}
+          >
+            <div className="row">
+              <Field label="Corrected document — kind"><input name="docKind" placeholder="e.g. PROTOCOL_REQUEST" /></Field>
+              <Field label="File name"><input name="docFile" /></Field>
+              <Field label="Document store reference"><input name="docRef" /></Field>
+            </div>
+            <Field label="Justification (leave empty to keep)"><textarea name="justification" minLength={10} /></Field>
+            <div className="row">
+              <Field label="Request / appointment reference"><input name="institutionRequestRef" /></Field>
+              <Field label="Ground ends"><input name="groundEndsAt" type="date" /></Field>
+              <Field label="Authorized licence numbers (comma separated)"><input name="authorizedLicenceNumbers" /></Field>
+            </div>
+            <Field label="What was corrected"><textarea name="note" required minLength={5} /></Field>
+            <button disabled={act.busy}>Resubmit</button>
+          </form>
+        </div>
+      )}
+
+      {((p.hasMedicalFindings && hasRole(user, 'MEDICAL_BOARD', 'MOL_REVIEWER', 'LEAD_EXECUTIVE', 'MINISTER')) ||
+        (p.hasSecurityAssessment && hasRole(user, 'POLICE_COMMISSION', 'MOL_REVIEWER', 'LEAD_EXECUTIVE', 'MINISTER'))) && <SensitivePanel permit={p} />}
 
       {s === 'PENDING_REVIEW' && hasRole(user, 'MOL_REVIEWER') && (
         <div className="card">
@@ -144,8 +202,6 @@ export default function TintDetail({ params }: { params: Promise<{ id: string }>
                     plateNumber: p.vehicle.plateNumber,
                     readings: GLASS_POSITIONS.map((pos) => ({ position: pos, measured: Number(f[pos]) })),
                     meterSerial: f.meterSerial,
-                    meterCalibratedAt: f.meterCalibratedAt,
-                    calibrationCertRef: f.calibrationCertRef,
                     place: f.place,
                   },
                 });
@@ -158,9 +214,16 @@ export default function TintDetail({ params }: { params: Promise<{ id: string }>
               {GLASS_POSITIONS.map((pos) => <Field key={pos} label={`${pos.replace('_', ' ')} VLT %`}><input name={pos} type="number" step="0.1" min={0} max={100} required /></Field>)}
             </div>
             <div className="row">
-              <Field label="Meter serial"><input name="meterSerial" required /></Field>
-              <Field label="Calibrated on (NMI)"><input name="meterCalibratedAt" type="date" required /></Field>
-              <Field label="Calibration certificate"><input name="calibrationCertRef" /></Field>
+              <Field label="Registered VLT meter">
+                <select name="meterSerial" required>
+                  <option value="">Select…</option>
+                  {meters?.map((m) => (
+                    <option key={m.serialNumber} value={m.serialNumber} disabled={!m.usable}>
+                      {m.serialNumber} · NMI {m.certificateRef} · valid until {fmtDate(m.calibrationValidUntil)}{m.usable ? '' : ' (not usable)'}
+                    </option>
+                  ))}
+                </select>
+              </Field>
               <Field label="Place"><input name="place" required /></Field>
             </div>
             <button disabled={act.busy}>Record measurement</button>
@@ -197,7 +260,7 @@ export default function TintDetail({ params }: { params: Promise<{ id: string }>
         </div>
       )}
 
-      {['PENDING_SCREENING', 'PENDING_REVIEW', 'PENDING_DECISION', 'AWAITING_PAYMENT', 'AWAITING_MEASUREMENT', 'ACTIVE'].includes(s) && hasRole(user, 'MOL_REVIEWER', 'LEAD_EXECUTIVE', 'MINISTER') && (
+      {['RETURNED_FOR_CORRECTION', 'PENDING_SCREENING', 'PENDING_REVIEW', 'PENDING_DECISION', 'AWAITING_PAYMENT', 'AWAITING_MEASUREMENT', 'ACTIVE'].includes(s) && hasRole(user, 'MOL_REVIEWER', 'LEAD_EXECUTIVE', 'MINISTER') && (
         <div className="card">
           <h2>End permit</h2>
           <form onSubmit={(e) => { const f = formData(e); void post(`/tint/permits/${p.id}/terminate`, f, 'Permit ended'); }} className="row">
@@ -225,5 +288,45 @@ export default function TintDetail({ params }: { params: Promise<{ id: string }>
         </div>
       )}
     </>
+  );
+}
+
+/**
+ * Medical findings and threat assessments (§12): revealed only after the viewer states a reason;
+ * every view is written to the audit log.
+ */
+function SensitivePanel({ permit }: { permit: any }) {
+  const { user } = useAuth();
+  const act = useAction();
+  const [shown, setShown] = useState<Record<string, string>>({});
+  const fields: { key: 'medicalFindings' | 'securityAssessment'; label: string }[] = [];
+  if (permit.hasMedicalFindings && hasRole(user, 'MEDICAL_BOARD', 'MOL_REVIEWER', 'LEAD_EXECUTIVE', 'MINISTER')) fields.push({ key: 'medicalFindings', label: 'Medical board findings' });
+  if (permit.hasSecurityAssessment && hasRole(user, 'POLICE_COMMISSION', 'MOL_REVIEWER', 'LEAD_EXECUTIVE', 'MINISTER')) fields.push({ key: 'securityAssessment', label: 'Police threat assessment' });
+  return (
+    <div className="card">
+      <h2>Confidential information</h2>
+      <p className="muted">State why you need to see it. Your name, the reason and the time are recorded in the audit trail.</p>
+      <Feedback error={act.error} message={act.message} />
+      {fields.map((fl) =>
+        shown[fl.key] ? (
+          <div key={fl.key} className="alert ok"><strong>{fl.label}:</strong> {shown[fl.key]}</div>
+        ) : (
+          <form
+            key={fl.key}
+            className="row"
+            onSubmit={(e) => {
+              const f = formData(e);
+              void act.run(async () => {
+                const r = await api<{ value: string }>(`/tint/permits/${permit.id}/sensitive`, { body: { field: fl.key, reason: f.reason } });
+                setShown((s) => ({ ...s, [fl.key]: r.value }));
+              }, 'View recorded in the audit trail');
+            }}
+          >
+            <Field label={`${fl.label} — reason for viewing`}><input name="reason" required minLength={5} placeholder="e.g. decision on this application" /></Field>
+            <div className="field" style={{ flex: 0 }}><button className="secondary" disabled={act.busy}>Reveal</button></div>
+          </form>
+        ),
+      )}
+    </div>
   );
 }

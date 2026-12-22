@@ -8,13 +8,40 @@ import { PrismaService } from '../prisma/prisma.service';
 const toMap = <T extends Record<string, unknown>>(rows: T[], key: keyof T) =>
   Object.fromEntries(rows.map((r) => [String(r[key]), (r as unknown as { _count: { _all: number } })._count._all]));
 
+/** Ministry-level roles that always see the national picture. */
+const NATIONAL_ROLES: Role[] = [Role.MOL_ADMIN, Role.MOL_REVIEWER, Role.LEAD_EXECUTIVE, Role.MINISTER, Role.LICENSING_SUPERVISOR, Role.ANALYST, Role.AUDITOR, Role.MASTER_DATA_MANAGER];
+
 @Injectable()
 export class ReportsService {
   constructor(private readonly prisma: PrismaService) {}
 
+  async system() {
+    const now = Date.now();
+    const day = new Date(now - 864e5);
+    const [clients, locked, failing, disabled, signIns, apiCalls] = await Promise.all([
+      this.prisma.apiClient.findMany({ select: { id: true, name: true, region: true, scopes: true, active: true, lastUsedAt: true }, orderBy: { name: 'asc' } }),
+      this.prisma.user.count({ where: { lockedUntil: { gt: new Date(now) } } }),
+      this.prisma.user.findMany({ where: { failedLogins: { gt: 0 } }, select: { email: true, role: true, failedLogins: true, lockedUntil: true }, orderBy: { failedLogins: 'desc' }, take: 50 }),
+      this.prisma.user.count({ where: { active: false } }),
+      this.prisma.user.count({ where: { lastLoginAt: { gte: day } } }),
+      this.prisma.auditLog.groupBy({ by: ['role'], where: { at: { gte: day }, actorId: { startsWith: 'api:' } }, _count: { _all: true } }),
+    ]);
+    return {
+      integrations: clients.map((c) => ({
+        ...c,
+        health: !c.active ? 'REVOKED' : !c.lastUsedAt ? 'NEVER_USED' : now - c.lastUsedAt.getTime() > 7 * 864e5 ? 'IDLE' : 'OK',
+      })),
+      apiCallsLast24h: apiCalls.reduce((a, g) => a + g._count._all, 0),
+      signInsLast24h: signIns,
+      lockedAccounts: locked,
+      disabledAccounts: disabled,
+      accountsWithFailedSignIns: failing,
+    };
+  }
+
   /** National dashboard; regional users see their own region only. */
   async dashboard(user: AuthUser) {
-    const national = ([Role.MOL_ADMIN, Role.MOL_REVIEWER, Role.LEAD_EXECUTIVE, Role.MINISTER] as Role[]).includes(user.role);
+    const national = (NATIONAL_ROLES as Role[]).includes(user.role);
     const region = national ? undefined : user.region ?? '__none__';
     const now = new Date();
     const sixMonthsAgo = new Date(now);
@@ -176,16 +203,17 @@ export class ReportsController {
     return this.reports.dashboard(u);
   }
 
-  @Roles(Role.MOL_REVIEWER, Role.LEAD_EXECUTIVE, Role.MINISTER, Role.LICENSING_OFFICER, Role.REGIONAL_SCREENER)
+  /** L2, L10 (their region), M4, analysts and auditors (national). */
+  @Roles(Role.MOL_REVIEWER, Role.LEAD_EXECUTIVE, Role.MINISTER, Role.LICENSING_OFFICER, Role.LICENSING_APPROVER, Role.REGIONAL_SCREENER, Role.REGIONAL_SUPERVISOR, Role.LICENSING_SUPERVISOR, Role.ANALYST, Role.AUDITOR)
   @Get('authority-activity')
   activity(@CurrentUser() u: AuthUser, @Query('from') from?: string, @Query('to') to?: string) {
     const end = to ? new Date(to) : new Date();
     const start = from ? new Date(from) : new Date(end.getFullYear(), end.getMonth() - 3, end.getDate());
-    const national = ([Role.MOL_ADMIN, Role.MOL_REVIEWER, Role.LEAD_EXECUTIVE, Role.MINISTER] as Role[]).includes(u.role);
+    const national = (NATIONAL_ROLES as Role[]).includes(u.role);
     return this.reports.authorityActivity(start, end, national ? undefined : u.region ?? '__none__');
   }
 
-  @Roles(Role.MOL_REVIEWER, Role.LEAD_EXECUTIVE, Role.MINISTER)
+  @Roles(Role.MOL_REVIEWER, Role.LEAD_EXECUTIVE, Role.MINISTER, Role.ANALYST, Role.AUDITOR)
   @Get('tint-six-monthly')
   tint(@Query('from') from?: string, @Query('to') to?: string) {
     const end = to ? new Date(to) : new Date();
@@ -193,24 +221,33 @@ export class ReportsController {
     return this.reports.tintSixMonthly(start, end);
   }
 
-  @Roles(Role.MOL_REVIEWER)
+  /** M4: duplicates, forgery and overdue work. */
+  @Roles(Role.MOL_REVIEWER, Role.LICENSING_SUPERVISOR, Role.ANALYST)
   @Get('data-quality')
   quality() {
     return this.reports.dataQuality();
   }
 
-  @Roles(Role.MOL_REVIEWER, Role.LEAD_EXECUTIVE, Role.MINISTER)
+  @Roles(Role.MOL_REVIEWER, Role.LEAD_EXECUTIVE, Role.MINISTER, Role.AUDITOR, Role.ANALYST)
   @Get('alerts')
   alerts() {
     return this.reports.alerts();
   }
 
-  @Roles(Role.MOL_REVIEWER, Role.LEAD_EXECUTIVE, Role.MINISTER)
+  /** M3 and M7: who approved, why, volumes. */
+  @Roles(Role.MOL_REVIEWER, Role.LEAD_EXECUTIVE, Role.MINISTER, Role.AUDITOR, Role.ANALYST)
   @Get('special-cases')
   specialCases(@Query('from') from?: string, @Query('to') to?: string) {
     const end = to ? new Date(to) : new Date();
     const start = from ? new Date(from) : new Date(end.getFullYear(), end.getMonth() - 3, end.getDate());
     return this.reports.specialCases(start, end);
+  }
+
+  /** S1: integration health, API usage and failed sign-ins (portal specification §11). */
+  @Roles(Role.MOL_ADMIN)
+  @Get('system')
+  system() {
+    return this.reports.system();
   }
 }
 

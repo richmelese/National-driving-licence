@@ -2,9 +2,23 @@
 
 import { GLASS_POSITIONS } from '@dms/shared';
 import Link from 'next/link';
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { Icon } from '@/components/Icons';
-import { KeyCache, OfflineResult, loadKeyCache, saveKeyCache, verifyOffline } from '@/lib/offline';
+import {
+  discardQueued,
+  enqueue,
+  isNetworkError,
+  KeyCache,
+  loadKeyCache,
+  loadQueue,
+  OfflineResult,
+  QueuedRecord,
+  QueuePath,
+  saveKeyCache,
+  stamp,
+  syncQueue,
+  verifyOffline,
+} from '@/lib/offline';
 import { Badge, Feedback, Field, formData, useAction } from '@/components/ui';
 import { VerificationResult } from '@/components/VerificationResult';
 import { api, fmtDate } from '@/lib/api';
@@ -26,6 +40,33 @@ export default function PolicePage() {
   const [cache, setCache] = useState<KeyCache | null>(null);
   const [offline, setOffline] = useState<OfflineResult | null>(null);
   const [online, setOnline] = useState(true);
+  const [queue, setQueue] = useState<QueuedRecord[]>([]);
+  const [meters, setMeters] = useState<any[]>([]);
+  const isOfficer = hasRole(user, 'TRAFFIC_POLICE');
+
+  const sync = useCallback(async () => {
+    if (!loadQueue().length) return;
+    const r = await syncQueue((path: QueuePath, body) => api(path, { body }));
+    setQueue(r.remaining);
+    if (r.synced || r.refused) void act.run(async () => { if (r.refused) throw new Error(`${r.refused} queued record(s) were refused — see the reason below`); }, `${r.synced} offline record(s) synced`);
+  }, [act.run]);
+
+  useEffect(() => {
+    setQueue(loadQueue());
+    // Registered meters are cached so the officer can still pick one without signal.
+    try { setMeters(JSON.parse(localStorage.getItem('dms.meters') ?? '[]')); } catch { /* none cached */ }
+    if (navigator.onLine && isOfficer) {
+      api<any[]>('/meters').then((m) => { setMeters(m); localStorage.setItem('dms.meters', JSON.stringify(m)); }).catch(() => undefined);
+      void sync();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isOfficer]);
+
+  useEffect(() => {
+    const back = () => void sync();
+    window.addEventListener('online', back);
+    return () => window.removeEventListener('online', back);
+  }, [sync]);
 
   useEffect(() => {
     setCache(loadKeyCache());
@@ -74,6 +115,7 @@ export default function PolicePage() {
 
       <p className="muted">
         Related: <Link href="/penalties">record a penalty / check points</Link> · <Link href="/foreign">foreign visitor licence check</Link>
+        {hasRole(user, 'POLICE_SUPERVISOR') && <> · <Link href="/police/supervisor">supervisor: violations report and police meters</Link></>}
       </p>
 
       <div className="grid cols-3">
@@ -122,27 +164,44 @@ export default function PolicePage() {
         </div>
       )}
 
-      {hasRole(user, 'TRAFFIC_POLICE') && (
+      {isOfficer && (
         <div className="card">
-          <h2>Measure glass and record violation</h2>
+          <div className="card-head">
+            <h2>Measure glass and record violation</h2>
+            {!online && <span className="badge warn">offline — records are queued on this device</span>}
+          </div>
           <form
             onSubmit={(e) => {
               const f = formData(e);
-              void act.run(async () =>
-                setViolation(
-                  await api('/tint/violations', {
-                    body: {
-                      plateNumber: f.plateNumber,
-                      driverLicenceNumber: f.driverLicenceNumber || undefined,
-                      readings: GLASS_POSITIONS.filter((pos) => f[pos]).map((pos) => ({ position: pos, measured: Number(f[pos]) })),
-                      meterSerial: f.meterSerial,
-                      meterCalibratedAt: f.meterCalibratedAt,
-                      place: f.place,
-                      notes: f.notes,
-                    },
-                  }),
-                ),
-              );
+              const form = e.currentTarget;
+              // Device id + capture time: the same record is stored once however many times it is synced.
+              const body = stamp({
+                plateNumber: f.plateNumber,
+                driverLicenceNumber: f.driverLicenceNumber || undefined,
+                readings: GLASS_POSITIONS.filter((pos) => f[pos]).map((pos) => ({ position: pos, measured: Number(f[pos]) })),
+                meterSerial: f.meterSerial,
+                place: f.place,
+                notes: f.notes,
+              });
+              const queueIt = () => {
+                setQueue(enqueue('/tint/violations', body));
+                setViolation(null);
+                form.reset();
+              };
+              if (!navigator.onLine) {
+                queueIt();
+                void act.run(async () => undefined, 'Saved on this device — it will be sent when the connection returns');
+                return;
+              }
+              void act.run(async () => {
+                try {
+                  setViolation(await api('/tint/violations', { body }));
+                  form.reset();
+                } catch (err) {
+                  if (!isNetworkError(err)) throw err;
+                  queueIt();
+                }
+              });
             }}
           >
             <div className="row">
@@ -150,13 +209,22 @@ export default function PolicePage() {
               {GLASS_POSITIONS.map((pos) => <Field key={pos} label={`${pos.replace('_', ' ')} %`}><input name={pos} type="number" step="0.1" min={0} max={100} /></Field>)}
             </div>
             <div className="row">
-              <Field label="Meter serial"><input name="meterSerial" required /></Field>
-              <Field label="Meter calibrated on"><input name="meterCalibratedAt" type="date" required /></Field>
+              <Field label="Registered VLT meter">
+                <select name="meterSerial" required>
+                  <option value="">Select…</option>
+                  {meters.map((m) => (
+                    <option key={m.serialNumber} value={m.serialNumber} disabled={!m.active || new Date(m.calibrationValidUntil) < new Date()}>
+                      {m.serialNumber} — calibrated until {fmtDate(m.calibrationValidUntil)}{!m.active ? ' (withdrawn)' : new Date(m.calibrationValidUntil) < new Date() ? ' (calibration expired)' : ''}
+                    </option>
+                  ))}
+                </select>
+              </Field>
               <Field label="Place"><input name="place" required /></Field>
               <Field label="Notes"><input name="notes" /></Field>
               <Field label="Driver licence no. (adds penalty record)"><input name="driverLicenceNumber" /></Field>
             </div>
-            <button disabled={act.busy}>Record</button>
+            {meters.length === 0 && <p className="muted">No registered meter for your unit — the police supervisor registers meters with their National Metrology Institute certificate.</p>}
+            <button disabled={act.busy}>{online ? 'Record' : 'Save offline'}</button>
           </form>
           {violation && (
             <div className={`alert ${violation.violation ? 'bad' : 'ok'}`}>
@@ -166,6 +234,62 @@ export default function PolicePage() {
           )}
         </div>
       )}
+
+      {isOfficer && queue.length > 0 && (
+        <div className="card">
+          <div className="card-head">
+            <h2><Icon name="wifiOff" /> Waiting to sync ({queue.length})</h2>
+            <button className="secondary" disabled={!online || act.busy} onClick={() => void sync()}>Sync now</button>
+          </div>
+          <table>
+            <thead><tr><th>Captured</th><th>Type</th><th>Record</th><th>Status</th><th /></tr></thead>
+            <tbody>
+              {queue.map((q) => (
+                <tr key={q.clientRef}>
+                  <td>{new Date(String(q.body.recordedAt ?? q.queuedAt)).toLocaleString()}</td>
+                  <td>{q.path === '/tint/violations' ? 'Tint check' : 'Offence'}</td>
+                  <td className="mono">{String(q.body.plateNumber ?? q.body.driver ?? '')} · {String(q.body.place ?? '')}</td>
+                  <td>{q.lastError ? <span className="badge bad" title={q.lastError}>refused: {q.lastError.slice(0, 80)}</span> : <span className="badge warn">queued</span>}</td>
+                  <td><button className="secondary" onClick={() => setQueue(discardQueued(q.clientRef))}>Discard</button></td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      {hasRole(user, 'TRAFFIC_POLICE', 'POLICE_SUPERVISOR') && <PinCard />}
     </>
+  );
+}
+
+/** Police app PIN (W9.1): set once after a full sign-in, then sign in with officer ID + PIN. */
+function PinCard() {
+  const act = useAction();
+  return (
+    <div className="card">
+      <h2><Icon name="key" /> Police app PIN</h2>
+      <p className="muted">After setting a PIN, choose “Police app sign-in” on the login page and use your officer ID and PIN. Sequences (123456) and repeated digits are refused.</p>
+      <Feedback error={act.error} message={act.message} />
+      <form
+        onSubmit={(e) => {
+          const f = formData(e);
+          const form = e.currentTarget;
+          void act.run(async () => {
+            if (f.pin !== f.pin2) throw new Error('The two PINs do not match');
+            await api('/auth/pin', { body: { officerId: f.officerId, pin: f.pin, currentPassword: f.currentPassword } });
+            form.reset();
+          }, 'PIN set — you can now use Police app sign-in');
+        }}
+      >
+        <div className="row">
+          <Field label="Officer ID"><input name="officerId" required minLength={3} placeholder="AA-POL-0001" /></Field>
+          <Field label="New PIN (6 digits)"><input name="pin" type="password" inputMode="numeric" pattern="\d{6}" maxLength={6} required /></Field>
+          <Field label="Repeat PIN"><input name="pin2" type="password" inputMode="numeric" pattern="\d{6}" maxLength={6} required /></Field>
+          <Field label="Current password"><input name="currentPassword" type="password" required autoComplete="current-password" /></Field>
+        </div>
+        <button disabled={act.busy}>Set PIN</button>
+      </form>
+    </div>
   );
 }

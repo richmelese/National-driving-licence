@@ -52,6 +52,7 @@ export const PERMIT_VALIDITY_MONTHS = 12;
 export const EXPIRY_REMINDER_DAYS = 30;
 
 export const TINT_STATUSES = [
+  'RETURNED_FOR_CORRECTION',
   'AWAITING_MEDICAL_BOARD',
   'PENDING_SCREENING',
   'PENDING_REVIEW',
@@ -73,7 +74,24 @@ export const TINT_SLA: Partial<Record<TintStatus, { days: number; working: boole
   PENDING_DECISION: { days: 3, working: true, specialCaseDays: 10 },
   AWAITING_PAYMENT: { days: 7, working: false },
   AWAITING_MEASUREMENT: { days: 30, working: false },
+  /** The applicant corrects and resubmits; afterwards the application lapses. */
+  RETURNED_FOR_CORRECTION: { days: 30, working: false },
 };
+
+/** Staff steps that raise an overdue alert (§11), with the responsible and supervising roles. */
+export const TINT_OVERDUE_STEPS: Partial<Record<TintStatus, { responsible: string; supervisor: string | null; scopedToRegion: boolean }>> = {
+  AWAITING_MEDICAL_BOARD: { responsible: 'MEDICAL_BOARD', supervisor: 'MOL_REVIEWER', scopedToRegion: false },
+  PENDING_SCREENING: { responsible: 'REGIONAL_SCREENER', supervisor: 'REGIONAL_SUPERVISOR', scopedToRegion: true },
+  PENDING_REVIEW: { responsible: 'MOL_REVIEWER', supervisor: 'LEAD_EXECUTIVE', scopedToRegion: false },
+  /** Decision: LEAD_EXECUTIVE (escalates to the Minister); special cases are decided by the MINISTER. */
+  PENDING_DECISION: { responsible: 'LEAD_EXECUTIVE', supervisor: 'MINISTER', scopedToRegion: false },
+};
+
+/** VLT meters are calibrated annually by the National Metrology Institute (W10.2). */
+export const METER_CALIBRATION_MONTHS = 12;
+
+/** Offline police records are accepted for this many days after capture. */
+export const OFFLINE_SYNC_MAX_DAYS = 7;
 
 export function addWorkingDays(from: Date, days: number): Date {
   const d = new Date(from);

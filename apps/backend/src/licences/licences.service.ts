@@ -16,6 +16,7 @@ import { DataCryptoService } from '../common/data-crypto.service';
 import { NotificationsService } from '../common/notifications.service';
 import { NumberingService } from '../common/numbering.service';
 import { SigningService } from '../credentials/signing.service';
+import { FaydaService } from '../integrations/integrations.module';
 import { MasterDataService } from '../master-data/master-data.module';
 import { PrismaService } from '../prisma/prisma.service';
 import { IssueLicenceDto, LearnerPermitDto, RecordMedicalDto, RecordTestDto, RecordTrainingDto, ReplaceDto, StatusChangeDto } from './licences.dto';
@@ -44,6 +45,7 @@ export class LicencesService {
     private readonly crypto: DataCryptoService,
     private readonly notifications: NotificationsService,
     private readonly master: MasterDataService,
+    private readonly fayda: FaydaService,
   ) {}
 
   /**
@@ -155,6 +157,7 @@ export class LicencesService {
     if (!user?.professionalLicenceNo) throw new ForbiddenException('Your examiner licence is not registered; ask the Ministry administrator to record it');
     if (!user.professionalLicenceExpiresAt || user.professionalLicenceExpiresAt < new Date()) throw new ForbiddenException(`Examiner licence ${user.professionalLicenceNo} has expired`);
     if (user.organization?.type !== OrganizationType.TEST_CENTRE) throw new ForbiddenException('Examiners must belong to an independent test centre, not a training institution');
+    if (!user.examinerApprovedAt) throw new ForbiddenException('Your examiner registration has not yet been approved by the Ministry licensing supervisor');
     await this.assertAccredited(actor, [OrganizationType.TEST_CENTRE], 'Tests');
   }
 
@@ -201,18 +204,29 @@ export class LicencesService {
    * The first category creates the card; later categories are added to the same card.
    */
   async issue(dto: IssueLicenceDto, actor: AuthUser) {
+    const { errors, driver, m, codes, now } = await this.issueEligibility(dto);
+    if (errors.length) throw new BadRequestException(errors);
+    return this.grantCategory(dto, driver, m, codes, now, actor);
+  }
+
+  /**
+   * Eligibility for a new category without side effects (W6.5): identity, minimum age, education,
+   * prerequisite and experience, training hours, passed written and practical tests, and a valid
+   * medical result of the right health group. Returns every unmet requirement.
+   */
+  async issueEligibility(dto: IssueLicenceDto) {
     const driver = await this.driverOrThrow(dto.driverId);
     const m = await this.master.eligibilityRule(dto.category);
     const now = new Date();
     const { held, heldSince } = this.held(driver);
+    const blocking: string[] = [];
 
-    if (driver.licence && driver.licence.status !== LicenceStatus.ACTIVE) {
-      throw new BadRequestException(`Licence is ${driver.licence.status}; no category can be added`);
-    }
-    if (driver.licence?.retestRequired) throw new BadRequestException(`Re-test pending: ${driver.licence.retestReason ?? 'serious offence during novice period'}`);
-    if (effectiveCategories(held).has(dto.category)) throw new BadRequestException(`${dto.category} is already held`);
+    if (driver.mergedIntoId) blocking.push('This driver record was merged into another record; use the primary record');
+    if (driver.licence && driver.licence.status !== LicenceStatus.ACTIVE) blocking.push(`Licence is ${driver.licence.status}; no category can be added`);
+    if (driver.licence?.retestRequired) blocking.push(`Re-test pending: ${driver.licence.retestReason ?? 'serious offence during novice period'}`);
+    if (effectiveCategories(held).has(dto.category)) blocking.push(`${dto.category} is already held`);
 
-    const errors = checkCategoryEligibility({
+    const errors = [...blocking, ...checkCategoryEligibility({
       category: dto.category,
       dateOfBirth: driver.dateOfBirth,
       heldCategories: held,
@@ -221,7 +235,7 @@ export class LicencesService {
       rule: m.rule,
       educationLevel: driver.educationLevel,
       heldSince,
-    });
+    })];
     if (!driver.faydaRefHash && driver.identityVerification === 'FAYDA') errors.push('Identity has not been verified through Fayda');
 
     const [training, written, practical, medical] = await Promise.all([
@@ -240,8 +254,17 @@ export class LicencesService {
     const codes = Array.from(new Set([...(dto.codes ?? []), ...(medical?.codes ?? [])]));
     const badCodes = await this.master.invalidCodes(codes);
     if (badCodes.length) errors.push(`Unknown licence codes: ${badCodes.join(', ')}`);
-    if (errors.length) throw new BadRequestException(errors);
+    return { errors, driver, m, codes, now };
+  }
 
+  private async grantCategory(
+    dto: IssueLicenceDto,
+    driver: Awaited<ReturnType<LicencesService['driverOrThrow']>>,
+    m: Awaited<ReturnType<MasterDataService['eligibilityRule']>>,
+    codes: string[],
+    now: Date,
+    actor: AuthUser,
+  ) {
     const expiresAt = computeExpiry(dto.category, driver.dateOfBirth, now, m.healthGroup);
 
     return this.prisma.$transaction(async (tx) => {
@@ -269,16 +292,37 @@ export class LicencesService {
   // ─────────── Renewal, replacement, status ───────────
 
   async renew(licenceId: string, categories: LicenceCategory[] | undefined, actor: AuthUser) {
+    const { errors, licence, targets, groups, now } = await this.renewEligibility(licenceId, categories);
+    if (errors.length) throw new BadRequestException(errors);
+
+    return this.prisma.$transaction(async (tx) => {
+      for (const g of targets) {
+        await tx.licenceCategoryGrant.update({
+          where: { id: g.id },
+          data: { status: GrantStatus.ACTIVE, expiresAt: computeExpiry(g.category as LicenceCategory, licence.driver.dateOfBirth, now, groups.get(g.category)) },
+        });
+      }
+      await tx.licence.update({ where: { id: licence.id }, data: { status: LicenceStatus.ACTIVE, cardVersion: { increment: 1 } } });
+      await tx.licenceEvent.create({ data: { licenceId, type: LicenceEventType.RENEWED, actorId: actor.id, data: { categories: targets.map((t) => t.category) } } });
+      return tx.licence.findUniqueOrThrow({ where: { id: licenceId }, include: LICENCE_INCLUDE });
+    });
+  }
+
+  /**
+   * Renewal eligibility without side effects (W6.6): valid medical of the right health group for
+   * each category, and the late-renewal re-testing rules.
+   */
+  async renewEligibility(licenceId: string, categories: LicenceCategory[] | undefined) {
     const licence = await this.prisma.licence.findUnique({ where: { id: licenceId }, include: { categories: true, driver: true } });
     if (!licence) throw new NotFoundException('Licence not found');
+    const errors: string[] = [];
     if (licence.status === LicenceStatus.REVOKED || licence.status === LicenceStatus.SUSPENDED) {
-      throw new BadRequestException(`A ${licence.status} licence cannot be renewed`);
+      errors.push(`A ${licence.status} licence cannot be renewed`);
     }
     const now = new Date();
     const targets = licence.categories.filter((g) => (!categories?.length || categories.includes(g.category as LicenceCategory)) && g.status !== GrantStatus.REVOKED);
-    if (!targets.length) throw new BadRequestException('No categories to renew');
+    if (!targets.length) errors.push('No categories to renew');
 
-    const errors: string[] = [];
     const groups = new Map<string, HealthGroup>();
     for (const g of targets) {
       const group = (await this.master.rule(g.category as LicenceCategory)).healthGroup as HealthGroup;
@@ -295,31 +339,41 @@ export class LicencesService {
         }
       }
     }
-    if (errors.length) throw new BadRequestException(errors);
-
-    return this.prisma.$transaction(async (tx) => {
-      for (const g of targets) {
-        await tx.licenceCategoryGrant.update({
-          where: { id: g.id },
-          data: { status: GrantStatus.ACTIVE, expiresAt: computeExpiry(g.category as LicenceCategory, licence.driver.dateOfBirth, now, groups.get(g.category)) },
-        });
-      }
-      await tx.licence.update({ where: { id: licence.id }, data: { status: LicenceStatus.ACTIVE, cardVersion: { increment: 1 } } });
-      await tx.licenceEvent.create({ data: { licenceId, type: LicenceEventType.RENEWED, actorId: actor.id, data: { categories: targets.map((t) => t.category) } } });
-      return tx.licence.findUniqueOrThrow({ where: { id: licenceId }, include: LICENCE_INCLUDE });
-    });
+    return { errors, licence, targets, groups, now };
   }
 
-  /** Replacement of a lost card: Fayda re-verification + online declaration; the old card version is cancelled. */
-  async replace(licenceId: string, dto: ReplaceDto, actor: AuthUser) {
+  /**
+   * Fayda re-verification for a sensitive transaction (§5.7): the number must match the one the
+   * record was registered with, and the national ID service must confirm it.
+   */
+  async reverifyFayda(driver: { faydaRefHash: string | null; fullName: string; dateOfBirth: Date }, faydaNumber: string) {
+    if (!driver.faydaRefHash || driver.faydaRefHash !== this.crypto.hashFayda(faydaNumber)) {
+      throw new ForbiddenException('Fayda re-verification failed: the number does not match the driver record');
+    }
+    const id = await this.fayda.verify(faydaNumber, { fullName: driver.fullName, dateOfBirth: driver.dateOfBirth.toISOString().slice(0, 10) });
+    if (!id.verified) throw new ForbiddenException(`Fayda re-verification failed: ${id.reason ?? 'not verified'}`);
+  }
+
+  /**
+   * Cancels the current card at once when a lost card is reported (W6.7): the card version is
+   * bumped so the old card's QR fails verification immediately. The new card is printed after approval.
+   */
+  async cancelLostCard(licenceId: string, dto: ReplaceDto, actor: AuthUser, reference?: string) {
     const licence = await this.prisma.licence.findUnique({ where: { id: licenceId }, include: { driver: true } });
     if (!licence) throw new NotFoundException('Licence not found');
+    if (licence.status === LicenceStatus.REVOKED) throw new BadRequestException('A revoked licence cannot be replaced');
     if (!dto.lossDeclaration) throw new BadRequestException('The loss declaration must be accepted');
-    if (!licence.driver.faydaRefHash || licence.driver.faydaRefHash !== this.crypto.hashFayda(dto.faydaNumber)) {
-      throw new ForbiddenException('Fayda re-verification failed');
-    }
-    await this.prisma.licence.update({ where: { id: licenceId }, data: { cardVersion: { increment: 1 } } });
-    await this.prisma.licenceEvent.create({ data: { licenceId, type: LicenceEventType.REPLACED, actorId: actor.id, reason: 'Lost card — previous card version cancelled' } });
+    await this.reverifyFayda(licence.driver, dto.faydaNumber);
+    const updated = await this.prisma.licence.update({ where: { id: licenceId }, data: { cardVersion: { increment: 1 } } });
+    await this.prisma.licenceEvent.create({
+      data: { licenceId, type: LicenceEventType.REPLACED, actorId: actor.id, reason: `Card reported lost — card version ${licence.cardVersion} cancelled`, data: { reference, cancelledVersion: licence.cardVersion, newVersion: updated.cardVersion } },
+    });
+    return updated;
+  }
+
+  /** Replacement of a lost card (direct path, used by the pipeline): Fayda re-verification + declaration; the old card version is cancelled. */
+  async replace(licenceId: string, dto: ReplaceDto, actor: AuthUser) {
+    await this.cancelLostCard(licenceId, dto, actor);
     return this.get(licenceId);
   }
 

@@ -1,21 +1,26 @@
 import { BadRequestException, ForbiddenException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Cron, CronExpression } from '@nestjs/schedule';
-import { LicenceStatus, Prisma, Role, TintPermitType, TintStatus, Vehicle } from '@prisma/client';
+import { LicenceStatus, OrganizationType, Prisma, Role, TintPermitType, TintStatus, Vehicle } from '@prisma/client';
+import * as bcrypt from 'bcryptjs';
 import {
   EXPIRY_REMINDER_DAYS,
   evaluateVlt,
+  METER_CALIBRATION_MONTHS,
   PERMIT_VALIDITY_MONTHS,
   sanctionStep,
   slaDueDate,
   TINT_INELIGIBLE_VEHICLE_USES,
+  TINT_OVERDUE_STEPS,
   TINT_PERMIT_TYPE_INFO,
   TINT_SUBMITTER_ROLES,
   UNUSUAL_VOLUME_THRESHOLD,
   VLT_LIMITS,
 } from '@dms/shared';
-import { PenaltiesService } from '../penalties/penalties.module';
-import { AuthUser } from '../common/auth';
+import { isUniqueViolation, offlineCaptureTime, PenaltiesService } from '../penalties/penalties.module';
+import { MetersService } from '../meters/meters.module';
+import { AuditService } from '../common/audit';
+import { AuthUser, userHas } from '../common/auth';
 import { DataCryptoService } from '../common/data-crypto.service';
 import { NotificationsService } from '../common/notifications.service';
 import { NumberingService } from '../common/numbering.service';
@@ -25,18 +30,23 @@ import { PrismaService } from '../prisma/prisma.service';
 import { normalizePlate, OPEN_TINT_STATUSES, VehiclesService } from '../vehicles/vehicles.module';
 import {
   ApplyTintDto,
+  BoardMemberDto,
   DecisionDto,
   MeasurementDto,
   MedicalConfirmationDto,
   MigratePaperPermitDto,
   PaymentConfirmDto,
   RecommendationDto,
+  ResubmitDto,
+  ReturnForCorrectionDto,
   ScreeningDto,
+  SensitiveViewDto,
   UploadDocumentDto,
   ViolationDto,
 } from './tint.dto';
 
-const METER_CALIBRATION_MONTHS = 12;
+/** Encrypted columns are never returned by list or detail endpoints (§12): see viewSensitive. */
+const PERMIT_OMIT = { securityAssessmentEnc: true } satisfies Prisma.TintPermitOmit;
 
 const PERMIT_INCLUDE = {
   vehicle: true,
@@ -62,6 +72,8 @@ export class TintService {
     private readonly vehicles: VehiclesService,
     private readonly config: ConfigService,
     private readonly penalties: PenaltiesService,
+    private readonly meters: MetersService,
+    private readonly audit: AuditService,
   ) {}
 
   /** Each permit type is submitted by its legal submitter (§5.5.1). */
@@ -105,7 +117,7 @@ export class TintService {
   private async transition(id: string, type: TintPermitType, from: TintStatus, to: TintStatus, actor: AuthUser | undefined, note: string | undefined, data: Prisma.TintPermitUpdateInput = {}) {
     const now = new Date();
     const [updated] = await this.prisma.$transaction([
-      this.prisma.tintPermit.update({ where: { id }, data: { ...data, status: to, statusChangedAt: now, dueAt: slaDueDate(to, type, now) } }),
+      this.prisma.tintPermit.update({ where: { id }, omit: PERMIT_OMIT, data: { ...data, status: to, statusChangedAt: now, dueAt: slaDueDate(to, type, now), overdueNotifiedFor: null } }),
       this.prisma.tintPermitEvent.create({ data: { permitId: id, fromStatus: from, toStatus: to, actorId: actor?.id, note } }),
     ]);
     return updated;
@@ -182,6 +194,7 @@ export class TintService {
         events: { create: { toStatus: status, actorId: actor.id, note: 'Application submitted' } },
       },
       include: PERMIT_INCLUDE,
+      omit: PERMIT_OMIT,
     });
     await this.volumeAlert(dto.type);
     return created;
@@ -189,7 +202,7 @@ export class TintService {
 
   async addDocument(id: string, dto: UploadDocumentDto) {
     const p = await this.permitOrThrow(id);
-    this.assertStatus(p.status, TintStatus.AWAITING_MEDICAL_BOARD, TintStatus.PENDING_SCREENING);
+    this.assertStatus(p.status, TintStatus.AWAITING_MEDICAL_BOARD, TintStatus.PENDING_SCREENING, TintStatus.RETURNED_FOR_CORRECTION);
     return this.prisma.tintDocument.create({ data: { permitId: p.id, ...dto } });
   }
 
@@ -222,6 +235,48 @@ export class TintService {
       screenedById: actor.id,
       screeningNote: dto.note,
     });
+  }
+
+  /**
+   * Return for correction (§11): the screener sends the application back to the submitter with a
+   * note; the submitter and the holder are notified by e-mail and SMS.
+   */
+  async returnForCorrection(id: string, dto: ReturnForCorrectionDto, actor: AuthUser) {
+    const p = await this.permitOrThrow(id);
+    this.assertStatus(p.status, TintStatus.PENDING_SCREENING);
+    if (actor.role === Role.REGIONAL_SCREENER && actor.region !== p.region) throw new ForbiddenException('Application belongs to another region');
+    const updated = await this.transition(p.id, p.type, p.status, TintStatus.RETURNED_FOR_CORRECTION, actor, `Returned for correction: ${dto.note}`, {
+      correctionNote: dto.note,
+      screenedById: actor.id,
+    });
+    const msg = `Tint application ${p.applicationNumber} was returned for correction: ${dto.note}. Correct and resubmit by ${updated.dueAt?.toISOString().slice(0, 10) ?? 'the deadline'}.`;
+    const submitter = p.submittedById ? await this.prisma.user.findUnique({ where: { id: p.submittedById }, select: { email: true } }) : null;
+    await this.notifications.email(submitter?.email, msg, { entity: 'TintPermit', entityId: p.id });
+    await this.notifications.sms(p.holder.phone, msg, { entity: 'TintPermit', entityId: p.id });
+    return updated;
+  }
+
+  /** The submitter (or their institution) corrects the application and resubmits it for screening with a new due date. */
+  async resubmit(id: string, dto: ResubmitDto, actor: AuthUser) {
+    const p = await this.permitOrThrow(id);
+    this.assertStatus(p.status, TintStatus.RETURNED_FOR_CORRECTION);
+    const own = p.submittedById === actor.id || (!!p.applicantOrgId && p.applicantOrgId === actor.organizationId && actor.role !== Role.APPLICANT);
+    if (!own && actor.role !== Role.MOL_ADMIN) throw new ForbiddenException('Only the submitter can correct and resubmit the application');
+    if (p.type === TintPermitType.SECURITY && dto.securityAssessment === undefined && !p.securityAssessmentEnc) throw new BadRequestException('Security permits require the signed police threat assessment');
+
+    const data: Prisma.TintPermitUpdateInput = { correctionNote: null };
+    if (dto.justification) data.justification = dto.justification;
+    if (dto.groundEndsAt) data.groundEndsAt = new Date(dto.groundEndsAt);
+    if (dto.institutionRequestRef) data.institutionRequestRef = dto.institutionRequestRef;
+    if (dto.securityAssessment) data.securityAssessmentEnc = this.crypto.encrypt(dto.securityAssessment);
+    if (dto.authorizedLicenceNumbers) {
+      const driverIds = Array.from(new Set(await this.resolveAuthorizedDrivers(dto.authorizedLicenceNumbers)));
+      await this.prisma.$transaction([
+        this.prisma.tintPermitDriver.deleteMany({ where: { permitId: p.id } }),
+        this.prisma.tintPermitDriver.createMany({ data: driverIds.map((driverId) => ({ permitId: p.id, driverId })) }),
+      ]);
+    }
+    return this.transition(p.id, p.type, p.status, TintStatus.PENDING_SCREENING, actor, `Resubmitted after correction: ${dto.note}`, data);
   }
 
   async recommend(id: string, dto: RecommendationDto, actor: AuthUser) {
@@ -280,14 +335,15 @@ export class TintService {
   /** Measurement by a registered installer or inspection station with a calibrated meter. Issues the certificate when all glass passes. */
   async measure(dto: MeasurementDto, actor: AuthUser) {
     const vehicle = await this.vehicles.byPlate(dto.plateNumber);
-    this.assertCalibration(dto.meterCalibratedAt);
+    this.assertStatedCalibration(dto.meterCalibratedAt);
+    const meter = await this.meters.assertUsable(dto.meterSerial, actor, new Date());
     if (actor.role === Role.TINT_INSTALLER || actor.role === Role.INSPECTION_STATION) {
       const org = actor.organizationId ? await this.prisma.organization.findUnique({ where: { id: actor.organizationId } }) : null;
       if (!org?.registrationNumber || !org.active) throw new ForbiddenException('Only registered installers and inspection stations may record VLT measurements');
     }
 
     const permit = await this.prisma.tintPermit.findFirst({ where: { vehicleId: vehicle.id, status: { in: [TintStatus.AWAITING_MEASUREMENT, TintStatus.ACTIVE] } } });
-    const results = await this.recordReadings(vehicle.id, permit?.id, !!permit || vehicle.tintExempt, dto, actor);
+    const results = await this.recordReadings(vehicle.id, permit?.id, !!permit || vehicle.tintExempt, dto, meter, actor, new Date());
     const allPass = results.every((r) => r.pass);
 
     let issued = null;
@@ -295,13 +351,23 @@ export class TintService {
     return { plateNumber: vehicle.plateNumber, allPass, results, issuedPermit: issued };
   }
 
-  private assertCalibration(calibratedAt: string) {
+  /** Older clients still send the calibration date: a stated calibration older than 12 months is refused. */
+  private assertStatedCalibration(calibratedAt?: string) {
+    if (!calibratedAt) return;
     const limit = new Date();
     limit.setMonth(limit.getMonth() - METER_CALIBRATION_MONTHS);
-    if (new Date(calibratedAt) < limit) throw new BadRequestException('VLT meter calibration is older than 12 months');
+    if (new Date(calibratedAt) < limit) throw new BadRequestException(`VLT meter calibration is older than ${METER_CALIBRATION_MONTHS} months`);
   }
 
-  private async recordReadings(vehicleId: string, permitId: string | undefined, hasPermit: boolean, dto: MeasurementDto, actor: AuthUser) {
+  private async recordReadings(
+    vehicleId: string,
+    permitId: string | undefined,
+    hasPermit: boolean,
+    dto: MeasurementDto,
+    meter: { serialNumber: string; calibratedAt: Date; certificateRef: string },
+    actor: AuthUser,
+    measuredAt: Date,
+  ) {
     const out = [];
     for (const r of dto.readings) {
       const ev = evaluateVlt(r.position, r.measured, hasPermit);
@@ -313,11 +379,12 @@ export class TintService {
           measured: r.measured,
           required: ev.required,
           pass: ev.pass,
-          meterSerial: dto.meterSerial,
-          meterCalibratedAt: new Date(dto.meterCalibratedAt),
-          calibrationCertRef: dto.calibrationCertRef,
+          meterSerial: meter.serialNumber,
+          meterCalibratedAt: meter.calibratedAt,
+          calibrationCertRef: meter.certificateRef,
           place: dto.place,
           measuredById: actor.id,
+          measuredAt,
         },
       });
       out.push({ ...ev, measurementId: m.id });
@@ -341,26 +408,55 @@ export class TintService {
 
   /** Roadside check by traffic police: measures, compares with the active permit and records any violation. */
   async violation(dto: ViolationDto, actor: AuthUser) {
+    // Offline capture synced again: return what was stored the first time.
+    if (dto.clientRef) {
+      const dup = await this.duplicateViolation(dto.clientRef, actor);
+      if (dup) return dup;
+    }
+    const now = offlineCaptureTime(dto.recordedAt);
     const vehicle = await this.vehicles.byPlate(dto.plateNumber);
-    this.assertCalibration(dto.meterCalibratedAt);
+    this.assertStatedCalibration(dto.meterCalibratedAt);
+    const meter = await this.meters.assertUsable(dto.meterSerial, actor, now);
     const permit = await this.prisma.tintPermit.findFirst({ where: { vehicleId: vehicle.id, status: TintStatus.ACTIVE } });
-    const results = await this.recordReadings(vehicle.id, permit?.id, !!permit || vehicle.tintExempt, dto, actor);
+    const results = await this.recordReadings(vehicle.id, permit?.id, !!permit || vehicle.tintExempt, dto, meter, actor, now);
     const failed = results.filter((r) => !r.pass);
-    if (!failed.length) return { plateNumber: vehicle.plateNumber, violation: null, results };
+    if (!failed.length) return { plateNumber: vehicle.plateNumber, violation: null, results, duplicate: false };
 
-    const now = new Date();
     const prior = await this.prisma.tintViolation.findMany({ where: { vehicleId: vehicle.id }, select: { at: true } });
     const step = sanctionStep(prior.map((p) => p.at), now);
     const driver = dto.driverLicenceNumber ? await this.prisma.licence.findUnique({ where: { licenceNumber: dto.driverLicenceNumber.trim().toUpperCase() } }) : null;
     if (dto.driverLicenceNumber && !driver) throw new BadRequestException(`Licence ${dto.driverLicenceNumber} not found`);
-    const violation = await this.prisma.tintViolation.create({
-      data: { vehicleId: vehicle.id, permitId: permit?.id, officerId: actor.id, driverId: driver?.driverId, measurementId: failed[0].measurementId, sanctionStep: step, place: dto.place, notes: dto.notes, at: now },
-    });
+    let violation;
+    try {
+      violation = await this.prisma.tintViolation.create({
+        data: { vehicleId: vehicle.id, permitId: permit?.id, officerId: actor.id, driverId: driver?.driverId, measurementId: failed[0].measurementId, sanctionStep: step, place: dto.place, notes: dto.notes, clientRef: dto.clientRef, at: now },
+      });
+    } catch (e) {
+      if (dto.clientRef && isUniqueViolation(e)) return (await this.duplicateViolation(dto.clientRef, actor))!;
+      throw e;
+    }
     // One penalty record (§5.6): the tint violation is also recorded against the driver.
     const penalty = driver
       ? await this.penalties.record({ driver: driver.licenceNumber, offenceCode: 'TINT_VIOLATION', plateNumber: vehicle.plateNumber, place: dto.place, source: 'TINT', tintViolationId: violation.id, at: now }, actor)
       : null;
-    return { plateNumber: vehicle.plateNumber, violation, sanctionStep: step, results, penalty };
+    return { plateNumber: vehicle.plateNumber, violation, sanctionStep: step, results, penalty, duplicate: false };
+  }
+
+  private async duplicateViolation(clientRef: string, actor: AuthUser) {
+    const v = await this.prisma.tintViolation.findUnique({ where: { clientRef }, include: { vehicle: { select: { plateNumber: true } } } });
+    if (!v) return null;
+    if (v.officerId !== actor.id) throw new BadRequestException('This record reference belongs to another officer');
+    const { vehicle, ...violation } = v;
+    const measurements = await this.prisma.vltMeasurement.findMany({ where: { vehicleId: v.vehicleId, measuredById: v.officerId, measuredAt: v.at } });
+    const penaltyRecord = await this.prisma.penaltyRecord.findFirst({ where: { tintViolationId: v.id } });
+    return {
+      plateNumber: vehicle.plateNumber,
+      violation,
+      sanctionStep: v.sanctionStep,
+      results: measurements.map((m) => ({ position: m.position, measured: m.measured, required: m.required, pass: m.pass, measurementId: m.id })),
+      penalty: penaltyRecord ? { record: penaltyRecord } : null,
+      duplicate: true,
+    };
   }
 
   async terminate(id: string, reason: string, actor: AuthUser | undefined) {
@@ -418,6 +514,7 @@ export class TintService {
         events: { create: { toStatus: TintStatus.ACTIVE, actorId: actor.id, note: `Migrated from paper permit ${dto.paperPermitRef}` } },
       },
       include: PERMIT_INCLUDE,
+      omit: PERMIT_OMIT,
     });
   }
 
@@ -434,6 +531,7 @@ export class TintService {
     if (filter.overdue) where.dueAt = { lt: new Date() };
     return this.prisma.tintPermit.findMany({
       where,
+      omit: PERMIT_OMIT,
       include: { vehicle: { select: { plateNumber: true, use: true } }, holder: { select: { fullName: true, ndin: true } } },
       orderBy: { createdAt: 'desc' },
       take: 200,
@@ -441,9 +539,53 @@ export class TintService {
   }
 
   async get(id: string) {
-    const p = await this.prisma.tintPermit.findFirst({ where: { OR: [{ id }, { applicationNumber: id }, { permitNumber: id }] }, include: PERMIT_INCLUDE });
+    const p = await this.prisma.tintPermit.findFirst({
+      where: { OR: [{ id }, { applicationNumber: id }, { permitNumber: id }] },
+      include: { ...PERMIT_INCLUDE, medicalConfirmation: { select: { confirmed: true, validUntil: true, at: true, findingsEnc: true } } },
+    });
     if (!p) throw new NotFoundException('Tint permit not found');
-    return p;
+    const { securityAssessmentEnc, medicalConfirmation, ...rest } = p;
+    // Only the existence of sensitive data is shown; the content needs a stated, logged reason (viewSensitive).
+    return {
+      ...rest,
+      medicalConfirmation: medicalConfirmation ? { confirmed: medicalConfirmation.confirmed, validUntil: medicalConfirmation.validUntil, at: medicalConfirmation.at } : null,
+      hasSecurityAssessment: !!securityAssessmentEnc,
+      hasMedicalFindings: !!medicalConfirmation?.findingsEnc,
+    };
+  }
+
+  /**
+   * Sensitive data access (§12): medical findings and security threat assessments are shown only to
+   * the medical board, the police commission and Ministry decision-makers, only with a stated reason,
+   * and every view is written to the audit log.
+   */
+  async viewSensitive(id: string, dto: SensitiveViewDto, actor: AuthUser, ip?: string) {
+    const p = await this.prisma.tintPermit.findFirst({
+      where: { OR: [{ id }, { applicationNumber: id }, { permitNumber: id }] },
+      include: { medicalConfirmation: true },
+    });
+    if (!p) throw new NotFoundException('Tint permit not found');
+    const ministry = userHas(actor, Role.MOL_REVIEWER, Role.LEAD_EXECUTIVE, Role.MINISTER);
+    let plain: string | null;
+    if (dto.field === 'medicalFindings') {
+      if (!ministry && !userHas(actor, Role.MEDICAL_BOARD)) throw new ForbiddenException('Medical findings are shown only to the medical board and Ministry decision-makers');
+      if (!ministry && p.medicalConfirmation?.hospitalId && p.medicalConfirmation.hospitalId !== actor.organizationId) throw new ForbiddenException('Findings recorded by another medical board');
+      plain = p.medicalConfirmation?.findingsEnc ? this.crypto.decrypt(p.medicalConfirmation.findingsEnc) : null;
+    } else {
+      if (!ministry && !userHas(actor, Role.POLICE_COMMISSION)) throw new ForbiddenException('Security assessments are shown only to the police commission and Ministry decision-makers');
+      if (!ministry && p.submittedById !== actor.id && (!p.applicantOrgId || p.applicantOrgId !== actor.organizationId)) throw new ForbiddenException('Assessment submitted by another police commission');
+      plain = p.securityAssessmentEnc ? this.crypto.decrypt(p.securityAssessmentEnc) : null;
+    }
+    if (plain === null) throw new NotFoundException('No such information on this application');
+    await this.audit.log({
+      actor,
+      action: 'VIEW_SENSITIVE',
+      entity: dto.field === 'medicalFindings' ? 'MedicalBoardConfirmation' : 'TintPermit',
+      entityId: p.id,
+      details: { field: dto.field, reason: dto.reason, applicationNumber: p.applicationNumber },
+      ip,
+    });
+    return { field: dto.field, value: plain, applicationNumber: p.applicationNumber, viewedAt: new Date(), logged: true };
   }
 
   async certificate(id: string) {
@@ -480,6 +622,9 @@ export class TintService {
     const unpaid = await this.prisma.tintPermit.findMany({ where: { status: { in: [TintStatus.AWAITING_PAYMENT, TintStatus.AWAITING_MEASUREMENT] }, dueAt: { lt: now } } });
     for (const p of unpaid) await this.transition(p.id, p.type, p.status, TintStatus.TERMINATED, undefined, 'Payment or installation deadline passed', { terminatedReason: 'Deadline passed' });
 
+    const uncorrected = await this.prisma.tintPermit.findMany({ where: { status: TintStatus.RETURNED_FOR_CORRECTION, dueAt: { lt: now } } });
+    for (const p of uncorrected) await this.transition(p.id, p.type, p.status, TintStatus.TERMINATED, undefined, 'Not corrected and resubmitted in time', { terminatedReason: 'Correction deadline passed' });
+
     const reminderDay = new Date(now);
     reminderDay.setDate(reminderDay.getDate() + EXPIRY_REMINDER_DAYS);
     const dayAfter = new Date(reminderDay);
@@ -487,8 +632,90 @@ export class TintService {
     const soon = await this.prisma.tintPermit.findMany({ where: { status: TintStatus.ACTIVE, expiresAt: { gte: reminderDay, lt: dayAfter } }, include: { holder: true } });
     for (const p of soon) await this.notifications.sms(p.holder.phone, `Tint permit ${p.permitNumber} expires in ${EXPIRY_REMINDER_DAYS} days.`);
 
-    this.logger.log(`Daily maintenance: ${expiring.length} expired, ${ended.length} ended, ${unpaid.length} lapsed, ${soon.length} reminders`);
-    return { expired: expiring.length, ended: ended.length, lapsed: unpaid.length, reminders: soon.length };
+    const overdue = await this.overdueAlerts();
+
+    this.logger.log(`Daily maintenance: ${expiring.length} expired, ${ended.length} ended, ${unpaid.length + uncorrected.length} lapsed, ${soon.length} reminders, ${overdue.alerted} overdue alerts`);
+    return { expired: expiring.length, ended: ended.length, lapsed: unpaid.length + uncorrected.length, reminders: soon.length, overdueAlerts: overdue.alerted, overdue: overdue.permits };
+  }
+
+  // ─────────── overdue step alerts (§11) ───────────
+
+  /**
+   * Notifies the users responsible for an overdue step and their supervisor, once per step
+   * (TintPermit.overdueNotifiedFor). Runs hourly and as part of the daily job.
+   */
+  @Cron(CronExpression.EVERY_HOUR)
+  async overdueAlerts() {
+    const now = new Date();
+    const permits: { applicationNumber: string; status: TintStatus; recipients: number }[] = [];
+    for (const [status, step] of Object.entries(TINT_OVERDUE_STEPS) as [TintStatus, NonNullable<(typeof TINT_OVERDUE_STEPS)[TintStatus]>][]) {
+      const due = await this.prisma.tintPermit.findMany({
+        where: { status, dueAt: { lt: now }, OR: [{ overdueNotifiedFor: null }, { overdueNotifiedFor: { not: status } }] },
+        select: { id: true, applicationNumber: true, type: true, region: true, dueAt: true },
+        take: 500,
+      });
+      for (const p of due) {
+        // Claim the alert first so parallel runs (hourly + daily) never send it twice.
+        const claimed = await this.prisma.tintPermit.updateMany({
+          where: { id: p.id, status, OR: [{ overdueNotifiedFor: null }, { overdueNotifiedFor: { not: status } }] },
+          data: { overdueNotifiedFor: status },
+        });
+        if (!claimed.count) continue;
+        // Special cases are decided by the Minister; there is no one above, so the Ministry administrator is informed.
+        const special = status === TintStatus.PENDING_DECISION && p.type === TintPermitType.SPECIAL_CASE;
+        const responsible = (special ? Role.MINISTER : step.responsible) as Role;
+        const supervisor = (special ? Role.MOL_ADMIN : step.supervisor) as Role | null;
+        const region = step.scopedToRegion ? p.region : undefined;
+        const roleFilter = (r: Role): Prisma.UserWhereInput => ({ active: true, region, OR: [{ role: r }, { extraRoles: { has: r } }] });
+        const [staff, supervisors] = await Promise.all([
+          this.prisma.user.findMany({ where: roleFilter(responsible), select: { email: true } }),
+          supervisor ? this.prisma.user.findMany({ where: roleFilter(supervisor), select: { email: true } }) : Promise.resolve([]),
+        ]);
+        const late = `Tint application ${p.applicationNumber} is overdue at ${status.replaceAll('_', ' ').toLowerCase()} (due ${p.dueAt!.toISOString().slice(0, 10)}).`;
+        const emails = new Set<string>();
+        for (const u of staff) if (!emails.has(u.email)) { emails.add(u.email); await this.notifications.email(u.email, `${late} Please act on it now.`, { entity: 'TintPermit', entityId: p.id }); }
+        for (const u of supervisors) if (!emails.has(u.email)) { emails.add(u.email); await this.notifications.email(u.email, `${late} Supervisor alert: follow up with the responsible ${responsible.replaceAll('_', ' ').toLowerCase()}.`, { entity: 'TintPermit', entityId: p.id }); }
+        await this.prisma.tintPermitEvent.create({ data: { permitId: p.id, fromStatus: status, toStatus: status, note: `Overdue alert sent to ${emails.size} user(s)` } });
+        permits.push({ applicationNumber: p.applicationNumber, status, recipients: emails.size });
+      }
+    }
+    if (permits.length) this.logger.log(`Overdue alerts sent for ${permits.length} application(s)`);
+    return { alerted: permits.length, permits };
+  }
+
+  // ─────────── medical board members (W10.2) ───────────
+
+  /** Designated hospital medical boards and their members (M1 manages them). */
+  async boards() {
+    const orgs = await this.prisma.organization.findMany({
+      where: { type: OrganizationType.HOSPITAL_MEDICAL_BOARD },
+      include: { users: { where: { role: Role.MEDICAL_BOARD }, select: { id: true, email: true, fullName: true, region: true, active: true, lastLoginAt: true, createdAt: true } } },
+      orderBy: { name: 'asc' },
+    });
+    return orgs.map(({ users, ...o }) => ({ ...o, members: users }));
+  }
+
+  /** Registers a medical board member: a MEDICAL_BOARD user of a designated hospital board, nothing else. */
+  async addBoardMember(dto: BoardMemberDto, actor: AuthUser) {
+    const org = await this.prisma.organization.findUnique({ where: { id: dto.organizationId } });
+    if (!org || org.type !== OrganizationType.HOSPITAL_MEDICAL_BOARD) throw new BadRequestException('Board members belong to a designated hospital medical board');
+    if (!org.active) throw new BadRequestException(`${org.name} is not active`);
+    const email = dto.email.trim().toLowerCase();
+    if (await this.prisma.user.findUnique({ where: { email } })) throw new BadRequestException('A user with this e-mail already exists');
+    const user = await this.prisma.user.create({
+      data: { email, fullName: dto.fullName.trim(), role: Role.MEDICAL_BOARD, region: dto.region ?? org.region, organizationId: org.id, passwordHash: await bcrypt.hash(dto.password, 12), passwordChangedAt: new Date() },
+      select: { id: true, email: true, fullName: true, role: true, region: true, organizationId: true, active: true, createdAt: true },
+    });
+    void this.audit.log({ actor, action: 'MEDICAL_BOARD_MEMBER_ADDED', entity: 'User', entityId: user.id, details: { board: org.name, email } });
+    return user;
+  }
+
+  async setBoardMemberActive(userId: string, active: boolean, actor: AuthUser) {
+    const u = await this.prisma.user.findUnique({ where: { id: userId }, include: { organization: true } });
+    if (!u || u.role !== Role.MEDICAL_BOARD || u.organization?.type !== OrganizationType.HOSPITAL_MEDICAL_BOARD) throw new NotFoundException('Medical board member not found');
+    const updated = await this.prisma.user.update({ where: { id: u.id }, data: { active }, select: { id: true, email: true, fullName: true, active: true } });
+    void this.audit.log({ actor, action: active ? 'MEDICAL_BOARD_MEMBER_ENABLED' : 'MEDICAL_BOARD_MEMBER_DISABLED', entity: 'User', entityId: u.id });
+    return updated;
   }
 
   /** Called when a vehicle record changes owner or plate in the vehicle registration system. */

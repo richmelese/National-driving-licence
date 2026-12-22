@@ -23,6 +23,8 @@ import { DriversModule } from './drivers/drivers.module';
 import { IntegrationsModule } from './integrations/integrations.module';
 import { LegacyModule } from './legacy/legacy.module';
 import { LicencesModule } from './licences/licences.module';
+import { ApplicationsModule } from './applications/applications.module';
+import { MeModule } from './me/me.module';
 import { PrismaModule } from './prisma/prisma.service';
 import { ReportsModule } from './reports/reports.module';
 import { TintModule } from './tint/tint.module';
@@ -49,8 +51,10 @@ import { VerificationModule } from './verification/verification.module';
     IntegrationsModule,
     AuthModule,
     AdminModule,
+    MeModule,
     DriversModule,
     LicencesModule,
+    ApplicationsModule,
     LegacyModule,
     VehiclesModule,
     TintModule,

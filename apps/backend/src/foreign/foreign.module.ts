@@ -13,6 +13,7 @@ import {
 } from '@dms/shared';
 import { ArrayMinSize, IsArray, IsBoolean, IsDateString, IsEnum, IsOptional, IsString, MinLength } from 'class-validator';
 import { AuthUser, CurrentUser, Roles } from '../common/auth';
+import { LICENCE_READERS } from '../licences/licence-access';
 import { NumberingService } from '../common/numbering.service';
 import { PrismaService } from '../prisma/prisma.service';
 
@@ -98,21 +99,30 @@ export class ForeignService {
   }
 
   /** Converts a verified foreign licence into national categories after a valid medical result (same card, §5.4.2). */
-  async convert(id: string, actor: AuthUser) {
+  /** Conversion eligibility without side effects: a verified, unexpired conversion record and a valid medical of the right group. */
+  async conversionEligibility(id: string) {
     const rec = await this.prisma.foreignLicence.findUnique({ where: { id } });
-    if (!rec) throw new NotFoundException();
-    if (rec.kind !== ForeignLicenceKind.CONVERSION) throw new BadRequestException('Visitor records are not converted');
-    if (rec.status !== ForeignLicenceStatus.VERIFIED) throw new BadRequestException(`Only verified foreign licences can be converted (status ${rec.status})`);
-    if (rec.expiresAt < new Date()) throw new BadRequestException('The foreign licence has expired');
+    if (!rec) throw new NotFoundException('Foreign licence not found');
+    const errors: string[] = [];
+    if (rec.kind !== ForeignLicenceKind.CONVERSION) errors.push('Visitor records are not converted');
+    if (rec.status !== ForeignLicenceStatus.VERIFIED) errors.push(`Only verified foreign licences can be converted (status ${rec.status})`);
+    if (rec.expiresAt < new Date()) errors.push('The foreign licence has expired');
     const driver = await this.prisma.driver.findUniqueOrThrow({ where: { id: rec.driverId }, include: { licence: { include: { categories: true } } } });
-    if (driver.licence && driver.licence.status !== LicenceStatus.ACTIVE) throw new BadRequestException(`Licence is ${driver.licence.status}`);
+    if (driver.licence && driver.licence.status !== LicenceStatus.ACTIVE) errors.push(`Licence is ${driver.licence.status}`);
 
     const cats = new Set(rec.mappedCategories as LicenceCategory[]);
     if ([...cats].some((c) => c.startsWith('C') || c.startsWith('D'))) cats.add('B2');
     const now = new Date();
-    const needGroup = Math.max(...[...cats].map((c) => CATEGORY_DEFINITIONS[c].healthGroup));
-    const medical = await this.prisma.medicalResult.findFirst({ where: { driverId: driver.id, fit: true, validUntil: { gte: now }, healthGroup: { gte: needGroup } } });
-    if (!medical) throw new BadRequestException(`A valid Health Group ${needGroup} medical result is required before conversion`);
+    const needGroup = cats.size ? Math.max(...[...cats].map((c) => CATEGORY_DEFINITIONS[c].healthGroup)) : 1;
+    const medical = await this.prisma.medicalResult.findFirst({ where: { driverId: driver.id, fit: true, validUntil: { gte: now }, healthGroup: { gte: needGroup } }, orderBy: { examinedAt: 'desc' } });
+    if (!medical) errors.push(`A valid Health Group ${needGroup} medical result is required before conversion`);
+    return { errors, rec, driver, cats, medical, now };
+  }
+
+  /** Converts a verified foreign licence into national categories (same card, §5.4.2); called when the FOREIGN_CONVERSION application is approved. */
+  async convert(id: string, actor: AuthUser) {
+    const { errors, rec, driver, cats, medical, now } = await this.conversionEligibility(id);
+    if (errors.length || !medical) throw new BadRequestException(errors);
 
     return this.prisma.$transaction(async (tx) => {
       let licence = driver.licence;
@@ -152,8 +162,8 @@ export class ForeignService {
     return { valid, kind: rec.kind, status: rec.status, validUntil: until, categories: rec.mappedCategories, holder: rec.driver, reason: valid ? undefined : rec.status === ForeignLicenceStatus.CONVERTED ? 'Converted — use the national licence' : 'Visitor validity or licence has expired' };
   }
 
-  list(status?: ForeignLicenceStatus) {
-    return this.prisma.foreignLicence.findMany({ where: { status }, include: { driver: { select: { ndin: true, fullName: true } } }, orderBy: { createdAt: 'desc' }, take: 200 });
+  list(status?: ForeignLicenceStatus, driverId?: string) {
+    return this.prisma.foreignLicence.findMany({ where: { status, driverId }, include: { driver: { select: { ndin: true, fullName: true } } }, orderBy: { createdAt: 'desc' }, take: 200 });
   }
 
   // ─────────── International driving permits ───────────
@@ -191,10 +201,10 @@ export class ForeignService {
 export class ForeignController {
   constructor(private readonly foreign: ForeignService) {}
 
-  @Roles(Role.LICENSING_OFFICER, Role.MOL_REVIEWER)
+  @Roles(...LICENCE_READERS)
   @Get()
-  list(@Query('status') status?: ForeignLicenceStatus) {
-    return this.foreign.list(status);
+  list(@Query('status') status?: ForeignLicenceStatus, @Query('driverId') driverId?: string) {
+    return this.foreign.list(status, driverId);
   }
 
   @Roles(Role.LICENSING_OFFICER)
@@ -209,11 +219,10 @@ export class ForeignController {
     return this.foreign.verify(id, dto);
   }
 
-  @Roles(Role.LICENSING_OFFICER)
-  @Post(':id/convert')
-  convert(@Param('id') id: string, @CurrentUser() u: AuthUser) {
-    return this.foreign.convert(id, u);
-  }
+  /*
+   * Conversion is no longer a direct action: L1 opens a FOREIGN_CONVERSION application
+   * (POST /applications), L2 approves it and L3 prints the card.
+   */
 
   @Roles(Role.TRAFFIC_POLICE, Role.LICENSING_OFFICER)
   @Get('visitor-check')
@@ -234,5 +243,5 @@ export class ForeignController {
   }
 }
 
-@Module({ controllers: [ForeignController], providers: [ForeignService] })
+@Module({ controllers: [ForeignController], providers: [ForeignService], exports: [ForeignService] })
 export class ForeignModule {}
