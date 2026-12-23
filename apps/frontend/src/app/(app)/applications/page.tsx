@@ -4,6 +4,7 @@ import { CATEGORY_DEFINITIONS, LICENCE_CATEGORIES } from '@dms/shared';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useEffect, useMemo, useState } from 'react';
+import { SearchInput } from '@/components/SearchInput';
 import { ApplicationGuide } from '@/components/ApplicationGuide';
 import { DriverPicker, PickedDriver } from '@/components/DriverPicker';
 import { Icon } from '@/components/Icons';
@@ -54,7 +55,6 @@ export default function ApplicationsPage() {
 
   const [status, setStatus] = useState<string>(defaultStatus);
   const [type, setType] = useState('');
-  const [q, setQ] = useState('');
   const [query, setQuery] = useState('');
   const [mine, setMine] = useState(false);
   useEffect(() => setStatus(defaultStatus), [defaultStatus]);
@@ -228,7 +228,7 @@ export default function ApplicationsPage() {
       )}
 
       <div className="card">
-        <div className="row" style={{ alignItems: 'flex-end' }}>
+        <div className="filter-bar">
           <Field label={t('status')}>
             <select value={status} onChange={(e) => setStatus(e.target.value)}>
               <option value="">All</option>
@@ -249,29 +249,23 @@ export default function ApplicationsPage() {
               ))}
             </select>
           </Field>
-          <Field label="Application no., NDIN or name">
-            <input value={q} onChange={(e) => setQ(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && setQuery(q.trim())} />
-          </Field>
-          <div className="field" style={{ flex: 0, display: 'flex', gap: 8, alignItems: 'center', flexDirection: 'row' }}>
-            <button type="button" className="secondary" onClick={() => setQuery(q.trim())}>
-              {t('search')}
-            </button>
-            {l1 && (
-              <label style={{ display: 'flex', gap: 6, fontWeight: 400, whiteSpace: 'nowrap' }}>
-                <input type="checkbox" checked={mine} onChange={(e) => setMine(e.target.checked)} style={{ width: 'auto' }} /> Opened by me
-              </label>
-            )}
-          </div>
+          <SearchInput id="app-q" label="Application no., NDIN or name" onSearch={setQuery} busy={list.loading} />
+          {l1 && (
+            <label className={`toggle-pill${mine ? ' on' : ''}`}>
+              <input type="checkbox" checked={mine} onChange={(e) => setMine(e.target.checked)} />
+              <Icon name="user" size={15} /> Opened by me
+            </label>
+          )}
         </div>
         <Feedback error={act.error} message={act.message} />
         <ErrorBox error={list.error} />
-        <table style={{ opacity: list.loading ? 0.55 : 1, transition: 'opacity .15s' }}>
+        <div className="table-scroll">
+        <table className="apps-table" style={{ opacity: list.loading ? 0.55 : 1, transition: 'opacity .15s' }}>
           <thead>
             <tr>
               <th>Application</th>
               <th>Driver</th>
               <th>Type</th>
-              <th>Categories</th>
               <th>Region</th>
               <th>Fee</th>
               <th>Eligibility</th>
@@ -282,7 +276,7 @@ export default function ApplicationsPage() {
           <tbody>
             {list.data?.items.length === 0 && (
               <tr>
-                <td colSpan={9} className="empty">
+                <td colSpan={8} className="empty">
                   No applications in this queue.
                 </td>
               </tr>
@@ -300,8 +294,13 @@ export default function ApplicationsPage() {
                     {a.driver ? <Link href={`/drivers/${a.driver.id}`}>{a.driver.fullName}</Link> : '—'}
                     <div className="mono muted" style={{ fontSize: 12 }}>{a.driver?.ndin}</div>
                   </td>
-                  <td>{typeLabel(a.type)}</td>
-                  <td>{a.categories.join(', ') || '—'}{a.trailerEndorsement && ' +E'}</td>
+                  <td>
+                    {typeLabel(a.type)}
+                    <div className="cat-chips">
+                      {a.categories.length ? a.categories.map((c: string) => <span key={c}>{c}</span>) : '—'}
+                      {a.trailerEndorsement && <span>+E</span>}
+                    </div>
+                  </td>
                   <td>{a.region ?? '—'}</td>
                   <td>{a.feeAmount > 0 ? <>{a.feeAmount} ETB {a.paidAt ? <span className="badge ok">paid</span> : <span className="badge warn">unpaid</span>}</> : '—'}</td>
                   <td>
@@ -319,7 +318,7 @@ export default function ApplicationsPage() {
                     <Badge value={a.status} />
                   </td>
                   <td>
-                    <div className="row" style={{ gap: 6, flexWrap: 'nowrap' }}>
+                    <div className="tbl-actions">
                       {l1 && a.status === 'APPLIED' && (
                         <button className="secondary" disabled={act.busy} onClick={() => void post(`/applications/${a.id}/check`, {}, `${a.applicationNumber} re-checked`)}>
                           Re-check
@@ -364,6 +363,7 @@ export default function ApplicationsPage() {
             })}
           </tbody>
         </table>
+        </div>
         {list.data && pg.pager(list.data.total, 'applications')}
       </div>
       </>)}

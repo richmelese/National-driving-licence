@@ -80,8 +80,8 @@ describe('Window Tint Manual rules', () => {
 describe('identifiers', () => {
   it('produces NDINs with a valid check digit', () => {
     const body = '000000123';
-    expect(isValidNdin(`ET${body}${luhnDigit(body)}`)).toBe(true);
-    expect(isValidNdin(`ET${body}${(luhnDigit(body) + 1) % 10}`)).toBe(false);
+    expect(isValidNdin(`ETH${body}${luhnDigit(body)}`)).toBe(true);
+    expect(isValidNdin(`ETH${body}${(luhnDigit(body) + 1) % 10}`)).toBe(false);
   });
 
   it('uses the Ethiopian year', () => {

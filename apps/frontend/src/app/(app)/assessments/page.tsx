@@ -10,6 +10,7 @@ import { LICENCE_CATEGORIES } from '@dms/shared';
 import Link from 'next/link';
 import { CSSProperties, useEffect, useState } from 'react';
 import { Icon, IconName } from '@/components/Icons';
+import { useDebounced } from '@/lib/useDebounced';
 import { useServerPagination } from '@/components/Pagination';
 import { ErrorBox, useApi } from '@/components/ui';
 import { ApiError, asPage, fmtDate, Paged } from '@/lib/api';
@@ -87,15 +88,6 @@ function Tile({ label, value, sub, icon, tone, ratio }: { label: string; value: 
       )}
     </div>
   );
-}
-
-function useDebounced<T>(value: T, ms = 300) {
-  const [v, setV] = useState(value);
-  useEffect(() => {
-    const t = setTimeout(() => setV(value), ms);
-    return () => clearTimeout(t);
-  }, [value, ms]);
-  return v;
 }
 
 export default function AssessmentsPage() {

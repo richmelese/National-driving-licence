@@ -247,7 +247,7 @@ export default function MasterDataPage() {
     const pending = openFor(entity, key);
     if (pending) return <span className="badge warn" title="An open change exists for this item">{pending.status === 'PENDING' ? 'Change pending' : 'Change scheduled'}</span>;
     return (
-      <button className="secondary" disabled={act.busy || proposing !== null} onClick={() => setProposing(`${entity}:${key}`)}>
+      <button className="secondary" disabled={act.busy} title={proposing && proposing !== `${entity}:${key}` ? "Closes the other open form and opens this one" : undefined} onClick={() => setProposing(`${entity}:${key}`)}>
         Propose change
       </button>
     );
@@ -373,7 +373,7 @@ export default function MasterDataPage() {
         </p>
       </Card>
 
-      <Card title="Licence codes" total={codes.data?.length} right={canPropose && proposing !== 'LICENCE_CODE:new' ? <button className="secondary" disabled={proposing !== null} onClick={() => setProposing('LICENCE_CODE:new')}>Propose new code</button> : null}>
+      <Card title="Licence codes" total={codes.data?.length} right={canPropose && proposing !== 'LICENCE_CODE:new' ? <button className="secondary" disabled={act.busy} onClick={() => setProposing('LICENCE_CODE:new')}>Propose new code</button> : null}>
         <ErrorBox error={codes.error} />
         {proposing === 'LICENCE_CODE:new' && (
           <form
@@ -458,7 +458,7 @@ export default function MasterDataPage() {
         </p>
       </Card>
 
-      <Card title="Fees" total={fees.data?.length} right={canPropose && proposing !== 'FEE:new' ? <button className="secondary" disabled={proposing !== null} onClick={() => setProposing('FEE:new')}>Propose new fee</button> : null}>
+      <Card title="Fees" total={fees.data?.length} right={canPropose && proposing !== 'FEE:new' ? <button className="secondary" disabled={act.busy} onClick={() => setProposing('FEE:new')}>Propose new fee</button> : null}>
         <ErrorBox error={fees.error} />
         {proposing === 'FEE:new' && (
           <form

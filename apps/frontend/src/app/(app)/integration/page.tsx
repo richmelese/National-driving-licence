@@ -363,7 +363,7 @@ function DocsCard() {
         <h3 style={{ margin: 0 }}>Example</h3>
         <button className="secondary" onClick={() => copy(curl)}>Copy</button>
       </div>
-      <pre className="mono" style={{ background: '#0f1f18', color: '#d7f5e3', padding: 16, borderRadius: 10, overflowX: 'auto', fontSize: 13, margin: 0 }}>{curl}</pre>
+      <pre className="mono" style={{ background: '#0f172a', color: '#d7f5e3', padding: 16, borderRadius: 10, overflowX: 'auto', fontSize: 13, margin: 0 }}>{curl}</pre>
     </div>
   );
 }

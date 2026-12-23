@@ -8,6 +8,8 @@ import { Badge, ErrorBox, Feedback, Field, formData, useAction, useApi } from '@
 import { api, fmtDate } from '@/lib/api';
 import { hasRole, useAuth } from '@/lib/auth';
 import { confirmDialog } from '@/components/ConfirmDialog';
+import { Icon } from '@/components/Icons';
+import { markPaid, nextStep } from '@/lib/application-steps';
 
 const typeLabel = (t: string) =>
   ({ NEW_CATEGORY: 'New category', RENEWAL: 'Renewal', REPLACEMENT: 'Replacement card', LEGACY_CONVERSION: 'Legacy licence conversion', FOREIGN_CONVERSION: 'Foreign licence conversion' })[t] ?? t;
@@ -81,6 +83,8 @@ export default function ApplicationDetail({ params }: { params: Promise<{ id: st
         </div>
       </div>
 
+      <NextStepBanner a={a} mine={(ns) => (ns.role === 'L1' && l1) || (ns.role === 'L2' && l2 && !own) || (ns.role === 'L3' && hasRole(user, 'CARD_PRINTER'))} />
+
       <div className="grid cols-2" style={{ alignItems: 'start' }}>
         <div className="card">
           <h2>Application</h2>
@@ -131,24 +135,35 @@ export default function ApplicationDetail({ params }: { params: Promise<{ id: st
 
       <div className="grid cols-2" style={{ alignItems: 'start' }}>
         {open && a.paymentRequired && (l1 || applicant) && (
-          <div className="card">
+          <div className="card pay-card">
             <h2>Payment</h2>
-            <p className="muted">The fee of {a.feeAmount} ETB must be paid before approval (telebirr or bank).</p>
-            {!a.paymentRef && !order && (
-              <button disabled={act.busy} onClick={() => void act.run(async () => { const o = await api<any>(`/applications/${a.id}/payment-order`, { method: 'POST' }); setOrder(o); reload(); return o; }, 'Payment order created')}>
-                Create payment order
-              </button>
-            )}
-            {(order || a.paymentRef) && (
-              <p>
-                Payment reference <strong className="mono">{order?.reference ?? a.paymentRef}</strong> — the gateway confirms automatically.
-              </p>
-            )}
-            {l1 && a.paymentRef && (
-              <form onSubmit={(ev) => { const f = formData(ev); void post(`/applications/${a.id}/payment-confirmation`, { reference: f.reference }, 'Payment recorded'); }} className="row">
-                <Field label="Counter receipt: payment reference"><input name="reference" defaultValue={a.paymentRef} required /></Field>
-                <div className="field" style={{ flex: 0 }}><button className="secondary" disabled={act.busy}>Record payment</button></div>
-              </form>
+            <div className="pay-amount"><span>Fee</span><b>{a.feeAmount} ETB</b><span className="badge warn">not paid</span></div>
+            {l1 ? (
+              <>
+                <p className="muted" style={{ margin: '0 0 12px' }}>Take the fee at the counter (cash, telebirr or bank slip). When you have it, press the button.</p>
+                <button
+                  className="pay-btn"
+                  disabled={act.busy}
+                  onClick={async () => {
+                    if (await confirmDialog(`Mark ${a.applicationNumber} as paid?`, { detail: `${a.feeAmount} ETB received from ${a.driver?.fullName ?? 'the driver'}.`, tone: 'ok', confirmLabel: 'Yes, mark as paid' }))
+                      void act.run(async () => { await markPaid(a); reload(); }, 'Payment recorded — the application now goes to the approver');
+                  }}
+                >
+                  <Icon name="check" size={18} /> Mark as paid
+                </button>
+                {a.paymentRef && <p className="muted" style={{ fontSize: 12, margin: '10px 0 0' }}>Payment reference <span className="mono">{a.paymentRef}</span> — telebirr / bank payments with it are confirmed automatically.</p>}
+              </>
+            ) : (
+              <>
+                {!a.paymentRef && !order && (
+                  <button disabled={act.busy} onClick={() => void act.run(async () => { const o = await api<any>(`/applications/${a.id}/payment-order`, { method: 'POST' }); setOrder(o); reload(); return o; }, 'Payment order created')}>
+                    Get payment reference
+                  </button>
+                )}
+                {(order || a.paymentRef) && (
+                  <p>Pay {a.feeAmount} ETB by telebirr or bank with reference <strong className="mono">{order?.reference ?? a.paymentRef}</strong>. It is confirmed automatically.</p>
+                )}
+              </>
             )}
           </div>
         )}
@@ -188,7 +203,9 @@ export default function ApplicationDetail({ params }: { params: Promise<{ id: st
 
       </div>
 
-      <CardPrintPanel a={a} reload={reload} />
+      <div id="card">
+        <CardPrintPanel a={a} reload={reload} />
+      </div>
 
       <div className="card">
         <h2>Timeline</h2>
@@ -204,5 +221,20 @@ export default function ApplicationDetail({ params }: { params: Promise<{ id: st
         {timeline.pager}
       </div>
     </>
+  );
+}
+
+/** Plain-language "what happens next", and whether it is the signed-in user's turn. */
+function NextStepBanner({ a, mine }: { a: any; mine: (ns: ReturnType<typeof nextStep>) => boolean }) {
+  const ns = nextStep(a);
+  const yours = mine(ns);
+  return (
+    <div className={`next-step ${ns.role}${yours ? ' yours' : ''}`}>
+      <span className="next-step-icon"><Icon name={ns.role === 'done' ? 'checkCircle' : ns.role === 'closed' ? 'x' : 'arrow'} size={20} /></span>
+      <div>
+        <div className="next-step-title">{ns.role === 'done' || ns.role === 'closed' ? 'Status' : 'Next step'}{ns.who && <> · {ns.who}</>}{yours && <span className="next-step-you">Your turn</span>}</div>
+        <div>{ns.text}</div>
+      </div>
+    </div>
   );
 }

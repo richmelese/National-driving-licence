@@ -2,6 +2,7 @@
 
 import Link from 'next/link';
 import { useState } from 'react';
+import { SearchInput } from '@/components/SearchInput';
 import { useServerPagination } from '@/components/Pagination';
 import { Badge, ErrorBox, useApi } from '@/components/ui';
 import { fmtDate } from '@/lib/api';
@@ -12,7 +13,6 @@ import { RegisterDriver } from './register';
 export default function DriversPage() {
   const { t } = useI18n();
   const { user } = useAuth();
-  const [q, setQ] = useState('');
   const [query, setQuery] = useState('');
   const pg = useServerPagination(25);
   const { data, error, loading, reload } = useApi<{ items: any[]; total: number }>(
@@ -27,22 +27,18 @@ export default function DriversPage() {
       {hasRole(user, 'LICENSING_OFFICER', 'REGIONAL_SCREENER', 'TRAINING_INSTITUTION') && <RegisterDriver onRegistered={reload} />}
 
       <div className="card">
-        <form
-          className="row"
-          onSubmit={(e) => {
-            e.preventDefault();
-            setQuery(q.trim());
-            pg.reset();
-          }}
-        >
-          <div className="field">
-            <label>NDIN, name, licence number or Fayda number</label>
-            <input value={q} onChange={(e) => setQ(e.target.value)} />
-          </div>
-          <div className="field" style={{ flex: 0 }}>
-            <button>{t('search')}</button>
-          </div>
-        </form>
+        <div className="row">
+          <SearchInput
+            id="driver-q"
+            label="NDIN, name, licence number or Fayda number"
+            busy={loading}
+            onSearch={(v) => {
+              setQuery(v);
+              pg.reset();
+            }}
+            hint={query ? (data ? `${data.total.toLocaleString()} result${data.total === 1 ? '' : 's'} for “${query}”` : 'Searching…') : 'Results update as you type.'}
+          />
+        </div>
         <ErrorBox error={error} />
         <table style={{ opacity: loading ? 0.55 : 1, transition: 'opacity .15s' }}>
           <thead>

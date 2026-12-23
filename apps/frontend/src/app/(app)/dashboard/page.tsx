@@ -324,7 +324,7 @@ export default function DashboardPage() {
       {data && (
         <>
           <div className="db-kpis">
-            <Kpi icon="users" tone="#1d5d55" label="Registered drivers" value={data.drivers} sub="One person, one NDIN" href="/drivers" cta="View driver registry" />
+            <Kpi icon="users" tone="#1f5fc4" label="Registered drivers" value={data.drivers} sub="One person, one NDIN" href="/drivers" cta="View driver registry" />
             <Kpi
               icon="card"
               tone="#257de0"

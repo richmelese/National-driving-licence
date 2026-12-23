@@ -11,6 +11,7 @@ const en = {
   appName: 'National Driver Licensing & Window Tint Permit System',
   ministry: 'Ministry of Logistics',
   dashboard: 'Dashboard',
+  myTasks: 'My tasks',
   drivers: 'Driver registry',
   licences: 'Driver licences',
   applications: 'Licence applications',
@@ -58,6 +59,17 @@ const en = {
   menu: 'Menu',
   home: 'Home',
   national: 'National',
+  grpOverview: 'Overview',
+  grpLicensing: 'Licensing',
+  grpTesting: 'Training & tests',
+  grpTint: 'Tint & vehicles',
+  grpEnforcement: 'Enforcement',
+  grpMinistry: 'Ministry',
+  grpSupport: 'Public & support',
+  grpSystem: 'System',
+  collapseMenu: 'Collapse menu',
+  expandMenu: 'Expand menu',
+  signedInAs: 'Signed in as',
 };
 export type DictKey = keyof typeof en;
 

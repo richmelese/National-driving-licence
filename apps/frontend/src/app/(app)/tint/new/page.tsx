@@ -62,7 +62,7 @@ export default function NewTintApplication() {
           </p>
           <div className="row">
             <Field label="Plate number"><input name="plateNumber" placeholder="AA3-A12345" required /></Field>
-            <Field label="Holder NDIN"><input name="holder" placeholder="ET0000000018" required /></Field>
+            <Field label="Holder NDIN"><input name="holder" placeholder="ETH0000000018" required /></Field>
           </div>
           <Field label="Authorized drivers' licence numbers (comma separated)"><input name="drivers" required /></Field>
           <Field label="Justification"><textarea name="justification" minLength={10} required /></Field>

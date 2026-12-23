@@ -1,14 +1,38 @@
 'use client';
 
+import { RoleSwitcher } from './RoleSwitcher';
 import { LANGUAGES, LanguageCode, Role } from '@dms/shared';
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import { ReactNode, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { hasRole, useAuth } from '@/lib/auth';
+import { hasRole, landingFor, useAuth } from '@/lib/auth';
 import { DictKey, useI18n } from '@/lib/i18n';
 import { Icon, IconName } from './Icons';
 
+type Group = 'overview' | 'licensing' | 'testing' | 'tint' | 'enforcement' | 'ministry' | 'support' | 'system';
+const GROUPS: { id: Group; key: DictKey }[] = [
+  { id: 'overview', key: 'grpOverview' },
+  { id: 'licensing', key: 'grpLicensing' },
+  { id: 'testing', key: 'grpTesting' },
+  { id: 'tint', key: 'grpTint' },
+  { id: 'enforcement', key: 'grpEnforcement' },
+  { id: 'ministry', key: 'grpMinistry' },
+  { id: 'support', key: 'grpSupport' },
+  { id: 'system', key: 'grpSystem' },
+];
+const GROUP_OF: Record<string, Group> = {
+  '/tasks': 'overview', '/dashboard': 'overview', '/my': 'overview',
+  '/drivers': 'licensing', '/applications': 'licensing', '/licences': 'licensing', '/legacy': 'licensing', '/foreign': 'licensing',
+  '/training': 'testing', '/test-centre': 'testing', '/testing': 'testing', '/assessments': 'testing', '/question-bank': 'testing',
+  '/tint': 'tint', '/vehicles': 'tint',
+  '/police': 'enforcement', '/penalties': 'enforcement',
+  '/institutions': 'ministry', '/master-data': 'ministry', '/reports': 'ministry',
+  '/complaints': 'support', '/verify': 'support',
+  '/integration': 'system', '/org-admin': 'system', '/admin': 'system',
+};
+
 const NAV: { href: string; key: DictKey; icon: IconName; roles: Role[] | 'all' }[] = [
+  { href: '/tasks', key: 'myTasks', icon: 'checkCircle', roles: ['LICENSING_OFFICER', 'LICENSING_APPROVER', 'CARD_PRINTER'] },
   { href: '/dashboard', key: 'dashboard', icon: 'dashboard', roles: 'all' },
   { href: '/drivers', key: 'drivers', icon: 'users', roles: ['LICENSING_OFFICER', 'REGIONAL_SCREENER', 'MOL_REVIEWER', 'TRAINING_INSTITUTION', 'EXAMINER', 'HEALTH_FACILITY'] },
   { href: '/applications', key: 'applications', icon: 'check', roles: ['LICENSING_OFFICER', 'LICENSING_APPROVER', 'CARD_PRINTER', 'REGIONAL_SUPERVISOR', 'LICENSING_SUPERVISOR', 'MOL_REVIEWER'] },
@@ -59,6 +83,15 @@ export function Shell({ children }: { children: ReactNode }) {
   }, [loading, user, router]);
 
   useEffect(() => setMenuOpen(false), [pathname]);
+
+  /** Desktop: the sidebar can shrink to an icon rail; the choice is remembered on this device. */
+  const [collapsed, setCollapsed] = useState(false);
+  useEffect(() => setCollapsed(localStorage.getItem('dms.sidebar') === 'collapsed'), []);
+  const toggleCollapsed = () =>
+    setCollapsed((c) => {
+      localStorage.setItem('dms.sidebar', c ? 'open' : 'collapsed');
+      return !c;
+    });
 
   /**
    * Page hero band: a branded strip drawn behind each page's title (h1 + p.sub). It is sized from the
@@ -125,83 +158,138 @@ export function Shell({ children }: { children: ReactNode }) {
   const nav = NAV.filter((n) => (applicantOnly(n) ? user.role === 'APPLICANT' : n.roles === 'all' || hasRole(user, ...n.roles)));
   const current = NAV.find((n) => pathname.startsWith(n.href));
 
+  const grouped = GROUPS.map((g) => ({ ...g, items: nav.filter((n) => (GROUP_OF[n.href] ?? 'support') === g.id) })).filter((g) => g.items.length > 0);
+  const pageTitle = current ? t(current.key) : pathname.startsWith('/account') ? t('account') : '';
+  const pageIcon: IconName = current?.icon ?? (pathname.startsWith('/account') ? 'user' : 'home');
+  const signOut = () => {
+    logout();
+    router.replace('/login');
+  };
+
   return (
-    <div className="layout">
+    <div className={`layout${collapsed ? ' collapsed' : ''}`}>
       {menuOpen && <div className="nav-scrim" onClick={() => setMenuOpen(false)} aria-hidden />}
       <aside className={`sidebar${menuOpen ? ' open' : ''}`}>
-        <div className="flag-stripe" />
-        <Link href="/" className="brand-row" title={t('home')}>
-          <span className="emblem-mark">
-            {/* eslint-disable-next-line @next/next/no-img-element */}
-            <img src="/Emblem_of_Ethiopia.svg.webp" alt="" />
-          </span>
-          <div>
-            <div className="brand">{t('appName')}</div>
-            <div className="ministry">{t('ministry')}</div>
-          </div>
-        </Link>
-        <div className="nav-label">{t('menu')}</div>
-        <nav>
-          {nav.map((n) => (
-            <Link key={n.href} href={n.href} className={pathname.startsWith(n.href) ? 'active' : ''}>
-              <Icon name={n.icon} />
-              {t(n.key)}
-            </Link>
+        <div className="sb-flag" aria-hidden>
+          <span />
+          <span />
+          <span />
+        </div>
+        <div className="sb-deco" aria-hidden>
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img src="/Emblem_of_Ethiopia.svg.webp" alt="" />
+        </div>
+        <div className="sb-brand">
+          <Link href="/" className="brand-row" title={t('home')}>
+            <span className="sb-emblem">
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img src="/Emblem_of_Ethiopia.svg.webp" alt="" />
+            </span>
+            <span className="sb-brand-text">
+              <span className="brand">{t('appName')}</span>
+              <span className="ministry">
+                <span className="sb-live" /> {t('ministry')}
+              </span>
+            </span>
+          </Link>
+        </div>
+
+        <nav className="sb-nav">
+          {grouped.map((g) => (
+            <div className="sb-group" key={g.id}>
+              <div className="nav-label">
+                <span>{t(g.key)}</span>
+              </div>
+              {g.items.map((n) => {
+                const active = pathname.startsWith(n.href);
+                return (
+                  <Link key={n.href} href={n.href} className={active ? 'active' : ''} title={collapsed ? t(n.key) : undefined} aria-current={active ? 'page' : undefined}>
+                    <span className="sb-ico">
+                      <Icon name={n.icon} size={17} />
+                    </span>
+                    <span className="sb-text">{t(n.key)}</span>
+                    {active && <span className="sb-arrow" aria-hidden />}
+                  </Link>
+                );
+              })}
+            </div>
           ))}
         </nav>
+
         <div className="spacer" />
-        <div className="lang">
-          <Icon name="globe" size={16} />
-          <select value={lang} onChange={(e) => setLang(e.target.value as LanguageCode)} aria-label="Language">
-            {LANGUAGES.map((l) => (
-              <option key={l.code} value={l.code}>
-                {l.name}
-              </option>
-            ))}
-          </select>
-        </div>
-        <div className="who">
-          <div className="avatar">{initials(user.fullName)}</div>
-          <div className="meta">
-            <div className="name">{user.fullName}</div>
-            <div className="role">
-              {humanRole(user.role)}
-              {user.region ? ` · ${user.region}` : ''}
-            </div>
+        <div className="sb-foot">
+          <div className="lang" title={t('menu')}>
+            <Icon name="globe" size={16} />
+            <select value={lang} onChange={(e) => setLang(e.target.value as LanguageCode)} aria-label="Language">
+              {LANGUAGES.map((l) => (
+                <option key={l.code} value={l.code}>
+                  {l.name}
+                </option>
+              ))}
+            </select>
+            <Icon name="chevron" size={14} className="lang-chev" />
           </div>
-          <Link href="/account" className="icon-btn" title={t('account')} aria-label={t('account')}>
-            <Icon name="user" size={18} />
-          </Link>
-          <button
-            type="button"
-            className="icon-btn"
-            title={t('logout')}
-            aria-label={t('logout')}
-            onClick={() => {
-              logout();
-              router.replace('/login');
-            }}
-          >
-            <Icon name="logout" size={18} />
-          </button>
+          <div className="who">
+            <Link href="/account" className="avatar" title={t('account')}>
+              {initials(user.fullName)}
+              <span className="avatar-dot" />
+            </Link>
+            <div className="meta">
+              <div className="name">{user.fullName}</div>
+              <div className="role">
+                {humanRole(user.role)}
+                {user.region ? ` · ${user.region}` : ''}
+              </div>
+            </div>
+            <button type="button" className="icon-btn sb-logout" title={t('logout')} aria-label={t('logout')} onClick={signOut}>
+              <Icon name="logout" size={17} />
+            </button>
+          </div>
         </div>
       </aside>
       <div className="main-wrap">
         <header className="topbar">
-          <button type="button" className="icon-btn menu-btn" aria-label={t('menu')} aria-expanded={menuOpen} onClick={() => setMenuOpen((o) => !o)}>
-            <Icon name={menuOpen ? 'x' : 'grid'} size={20} />
+          <button type="button" className="tb-btn menu-btn" aria-label={t('menu')} aria-expanded={menuOpen} onClick={() => setMenuOpen((o) => !o)}>
+            <Icon name={menuOpen ? 'x' : 'menu'} size={19} />
           </button>
-          <div className="crumbs">
-            <span>{t('home')}</span>
-            <Icon name="chevron" size={14} />
-            <strong>{current ? t(current.key) : pathname.startsWith('/account') ? t('account') : ''}</strong>
+          <button
+            type="button"
+            className="tb-btn collapse-btn"
+            aria-label={collapsed ? t('expandMenu') : t('collapseMenu')}
+            title={collapsed ? t('expandMenu') : t('collapseMenu')}
+            onClick={toggleCollapsed}
+          >
+            <Icon name="sidebar" size={18} />
+          </button>
+          <div className="tb-title">
+            <span className="tb-ico">
+              <Icon name={pageIcon} size={19} />
+            </span>
+            <div className="tb-title-text">
+              <div className="crumbs">
+                <Link href={landingFor(user)}>{t('home')}</Link>
+                <Icon name="chevron" size={12} />
+                <span>{pageTitle}</span>
+              </div>
+              <strong>{pageTitle || t('home')}</strong>
+            </div>
           </div>
-          <div className="today">
-            <span className="pill">
+          <div className="tb-right">
+            <RoleSwitcher />
+            <span className="pill tb-region">
               <span className="dot" /> {user.region ?? t('national')}
             </span>
-            <Icon name="calendar" size={15} />
-            {new Date().toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' })}
+            <span className="today">
+              <Icon name="calendar" size={15} />
+              {new Date().toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' })}
+            </span>
+            <Link href="/account" className="tb-user" title={`${t('signedInAs')} ${user.fullName}`}>
+              <span className="tb-avatar">{initials(user.fullName)}</span>
+              <span className="tb-user-text">
+                <b>{user.fullName.split(/\s+/)[0]}</b>
+                <small>{humanRole(user.role)}</small>
+              </span>
+            </Link>
           </div>
         </header>
         {band && (

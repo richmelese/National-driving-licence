@@ -1,4 +1,8 @@
-import { Poppins } from 'next/font/google';
+import { Montserrat } from 'next/font/google';
 
-/** Typeface of the public pages (landing, sign-in), as on the ministry's other licensing portals. Self-hosted by Next at build time. */
-export const poppins = Poppins({ subsets: ['latin'], weight: ['400', '500', '600', '700', '800'], display: 'swap', variable: '--ld-font' });
+/**
+ * The system typeface: Montserrat, an open-licence (SIL OFL) geometric sans in the style of Gotham,
+ * the face used on ethiotelecom.et. Gotham itself is a commercial font, so it is not bundled.
+ * Self-hosted by Next at build time; Ethiopic text falls back to Noto Sans Ethiopic / Nyala.
+ */
+export const brandFont = Montserrat({ subsets: ['latin'], weight: ['400', '500', '600', '700', '800'], display: 'swap', variable: '--ld-font' });

@@ -112,6 +112,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
 export const useAuth = () => useContext(AuthContext);
 
+/** First page after sign-in: the licensing desk starts on its to-do list, everyone else on the dashboard. */
+export function landingFor(user: SessionUser | null) {
+  if (hasRole(user, 'LICENSING_OFFICER', 'LICENSING_APPROVER', 'CARD_PRINTER')) return '/tasks';
+  return '/dashboard';
+}
+
 /** True when the user holds any of the roles (one person may hold several; MOL_ADMIN holds all). */
 export function hasRole(user: SessionUser | null, ...roles: Role[]) {
   if (!user) return false;

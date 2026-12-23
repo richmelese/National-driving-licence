@@ -23,7 +23,7 @@ export function luhnDigit(digits: string): number {
 }
 
 export function isValidNdin(ndin: string): boolean {
-  const m = /^ET(\d{9})(\d)$/.exec(ndin);
+  const m = /^ETH(\d{9})(\d)$/.exec(ndin);
   return !!m && luhnDigit(m[1]) === Number(m[2]);
 }
 
@@ -40,10 +40,10 @@ export class NumberingService {
     return c.value;
   }
 
-  /** National Driver Identification Number: ET + 9 digits + Luhn check digit. */
+  /** National Driver Identification Number: ETH + 9 digits + Luhn check digit, e.g. ETH0000001024. */
   async ndin(): Promise<string> {
     const body = String(await this.next('ndin')).padStart(9, '0');
-    return `ET${body}${luhnDigit(body)}`;
+    return `ETH${body}${luhnDigit(body)}`;
   }
 
   async licenceNumber(): Promise<string> {
